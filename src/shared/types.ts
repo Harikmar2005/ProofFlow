@@ -188,17 +188,53 @@ export interface AnomalyDTO {
   resolutionNotes: string | null;
 }
 
+export type AnalyticsRange = '24h' | '7d' | '30d';
+export type AnalyticsGranularity = 'hourly' | 'daily' | 'weekly';
+
+export interface SecurityFeedItemDTO {
+  id: string;
+  kind: 'verified' | 'integrity_mismatch' | 'anomaly';
+  title: string;
+  description: string;
+  executionId: string | null;
+  timestamp: string;
+  severity: 'verified' | 'warning' | 'critical' | 'info';
+  statusLabel: string;
+}
+
+export interface AgentOverviewActivityDTO {
+  name: string;
+  executions: number;
+  events: number;
+  succeededTasks: number;
+  failedTasks: number;
+  avgDurationMs: number;
+}
+
+export interface OverviewPeriodTrendsDTO {
+  totalExecutionsDeltaPct: number | null;
+  activeAgentsDeltaPct: number | null;
+  verifiedRateDeltaPts: number | null;
+  anomaliesDeltaCount: number | null;
+  comparisonLabel: string;
+}
+
 export interface OverviewStatsDTO {
+  range: AnalyticsRange;
+  granularity: AnalyticsGranularity;
   totalWorkflows: number;
   totalExecutions: number;
+  activeAgents: number;
   successfulExecutions: number;
   failedExecutions: number;
   recordedEvents: number;
   integrityVerificationRate: number;
   verifiedExecutions: number;
   tamperedExecutions: number;
+  pendingExecutions: number;
   detectedAnomalies: number;
   openCriticalAnomalies: number;
+  trends: OverviewPeriodTrendsDTO;
   activitySeries: Array<{
     label: string;
     total: number;
@@ -211,7 +247,9 @@ export interface OverviewStatsDTO {
     events: number;
     avgDurationMs: number;
   }>;
+  agentActivity: AgentOverviewActivityDTO[];
   toolStats: ToolStatDTO[];
+  securityEvents: SecurityFeedItemDTO[];
   recentExecutions: ExecutionSummary[];
   recentAnomalies: AnomalyDTO[];
 }

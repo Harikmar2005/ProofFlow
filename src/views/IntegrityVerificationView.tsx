@@ -167,20 +167,20 @@ export function IntegrityVerificationView({
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-white">
+          <h1 className="text-2xl font-bold tracking-tight text-[#172033]">
             Cryptographic Integrity Verification
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
+          <p className="mt-1 text-sm text-[#64748B]">
             Recalculate canonical SHA-256 digests and validate previous-hash chain linkage across stored events
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
             aria-label="Select execution to verify"
             value={activeExec?.executionId ?? ''}
             onChange={(e) => onSelectExecution(e.target.value)}
-            className="rounded-lg bg-[#111826] border border-slate-700/80 px-3 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none max-w-xs"
+            className="rounded-xl bg-white border border-[#E5EAF1] px-3 py-2 text-xs font-mono text-[#172033] focus:border-[#0D9488] focus:outline-none max-w-xs shadow-2xs"
           >
             {executions.map((ex) => (
               <option key={ex.executionId} value={ex.executionId}>
@@ -193,7 +193,7 @@ export function IntegrityVerificationView({
             type="button"
             disabled={!activeExec || verifying}
             onClick={handleVerify}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-cyan-600 rounded-lg hover:bg-cyan-500 disabled:opacity-60 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0D9488] rounded-xl hover:bg-[#0F766E] disabled:opacity-60 transition-colors whitespace-nowrap shadow-xs"
           >
             {verifying ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -206,23 +206,24 @@ export function IntegrityVerificationView({
       </div>
 
       {/* Honest Security Scope Notice */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 px-4 py-3 flex items-start gap-3 text-xs text-slate-300">
-        <Info className="h-4 w-4 text-cyan-400 shrink-0 mt-0.5" aria-hidden="true" />
+      <div className="pf-card bg-teal-50/40 border-teal-100 px-4 py-3 flex items-start gap-3 text-xs text-[#475569]">
+        <Info className="h-4 w-4 text-[#0D9488] shrink-0 mt-0.5" aria-hidden="true" />
         <p className="leading-relaxed">
-          <strong className="text-white font-medium">Verification scope:</strong> SHA-256 hash chaining detects post-recording modifications and broken links within the available event chain. Hash chaining alone does not prove external origin authenticity or prevent complete chain deletion/truncation without external anchoring or digital signatures.
+          <strong className="text-[#172033] font-semibold">Verification scope:</strong> SHA-256 hash chaining detects post-recording modifications and broken links within the available event chain. Hash chaining alone does not prove external origin authenticity or prevent complete chain deletion/truncation without external anchoring or digital signatures.
         </p>
       </div>
 
       {/* Interactive Tamper Demo Controls */}
       {activeExec && (
-        <div className="rounded-xl bg-[#111826] border border-slate-800/80 px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="pf-card px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <FlaskConical className="h-4 w-4 text-violet-400" />
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#172033]">
+              <FlaskConical className="h-4 w-4 text-[#6366F1]" />
               <span>Interactive Tampering Demonstration</span>
             </div>
-            <p className="mt-1 text-xs text-slate-400">
-              Intentionally modify a recorded event payload in PostgreSQL without rehashing, then click <span className="text-slate-200 font-medium">VERIFY EXECUTION</span> to observe detection.
+            <p className="mt-1 text-xs text-[#64748B]">
+              Intentionally modify a recorded event payload in PostgreSQL without rehashing, then click{' '}
+              <span className="text-[#172033] font-semibold">VERIFY EXECUTION</span> to observe detection.
             </p>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
@@ -230,7 +231,7 @@ export function IntegrityVerificationView({
               type="button"
               disabled={tampering}
               onClick={() => handleSimulateTamper()}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-rose-300 bg-rose-500/10 border border-rose-500/35 rounded-lg hover:bg-rose-500/20 disabled:opacity-60 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#DC2626] bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               {tampering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
               <span>Modify Event</span>
@@ -240,7 +241,7 @@ export function IntegrityVerificationView({
                 type="button"
                 disabled={restoring}
                 onClick={handleRestoreDemo}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-200 bg-[#0B0F17] border border-slate-700 rounded-lg hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#172033] bg-white border border-[#E5EAF1] rounded-xl hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap"
               >
                 {restoring ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
                 <span>Restore Original</span>
@@ -251,13 +252,13 @@ export function IntegrityVerificationView({
       )}
 
       {feedback && (
-        <div className="rounded-xl bg-[#111826] border border-amber-500/40 px-4 py-3 text-xs text-amber-300">
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-[#B45309] font-medium">
           {feedback}
         </div>
       )}
 
       {error && (
-        <div className="rounded-xl bg-[#111826] border border-rose-500/40 px-4 py-3 text-xs text-rose-400">
+        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs text-[#DC2626]">
           {error}
         </div>
       )}
@@ -265,29 +266,29 @@ export function IntegrityVerificationView({
       {/* Verification Result Banner */}
       {report && (
         <div
-          className={`rounded-xl border px-5 py-4 ${
+          className={`rounded-2xl border px-5 py-4 ${
             report.status === 'verified'
-              ? 'bg-emerald-500/10 border-emerald-500/40'
-              : 'bg-rose-500/10 border-rose-500/40'
+              ? 'bg-green-50 border-green-200'
+              : 'bg-red-50 border-red-200'
           }`}
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
               {report.status === 'verified' ? (
-                <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="h-5 w-5 text-[#16A34A] shrink-0 mt-0.5" />
               ) : (
-                <ShieldAlert className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
+                <ShieldAlert className="h-5 w-5 text-[#EF4444] shrink-0 mt-0.5" />
               )}
               <div>
                 <h2
-                  className={`text-sm font-semibold ${
-                    report.status === 'verified' ? 'text-emerald-300' : 'text-rose-300'
+                  className={`text-sm font-bold ${
+                    report.status === 'verified' ? 'text-[#15803D]' : 'text-[#DC2626]'
                   }`}
                 >
                   {report.status === 'verified' ? 'VERIFIED' : 'TAMPERING DETECTED'}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-200">{report.summary}</p>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                <p className="mt-0.5 text-xs text-[#172033]">{report.summary}</p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#64748B] tabular-nums">
                   <span>Check {report.checkId}</span>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -296,7 +297,7 @@ export function IntegrityVerificationView({
                   {report.firstBrokenEventId && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-rose-300">
+                      <span className="text-[#DC2626] font-medium">
                         First break: {report.firstBrokenEventId}
                       </span>
                     </>
@@ -310,7 +311,7 @@ export function IntegrityVerificationView({
               <button
                 type="button"
                 onClick={() => onInspectExecution(activeExec.executionId)}
-                className="text-xs font-medium text-cyan-300 hover:underline whitespace-nowrap shrink-0"
+                className="text-xs font-semibold text-[#0D9488] hover:text-[#0F766E] hover:underline whitespace-nowrap shrink-0"
               >
                 Inspect Graph
               </button>
@@ -320,22 +321,22 @@ export function IntegrityVerificationView({
       )}
 
       {/* Visual SHA-256 Hash Chain */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5">
+      <div className="pf-card p-5">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h2 className="text-sm font-semibold text-white">Hash-Chain Event Inspection</h2>
-            <p className="text-xs text-slate-400">
+            <h2 className="text-sm font-semibold text-[#172033]">Hash-Chain Event Inspection</h2>
+            <p className="text-xs text-[#64748B]">
               Event N hash = SHA-256(Canonical Event N Payload + Event N−1 Hash)
             </p>
           </div>
-          <span className="text-xs font-mono text-slate-400 tabular-nums">
+          <span className="text-xs font-mono text-[#64748B] tabular-nums">
             {events.length} chained record(s)
           </span>
         </div>
 
         {loadingEvents ? (
           <div className="py-12 flex justify-center">
-            <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+            <Loader2 className="h-5 w-5 animate-spin text-[#0D9488]" />
           </div>
         ) : (
           <div className="space-y-2">
@@ -345,23 +346,23 @@ export function IntegrityVerificationView({
               const isLinkBad = detail ? !detail.prevLinkValid : false;
               const isUpstreamBroken = Boolean(detail && detail.issue && !isDigestBad && !isLinkBad);
 
-              let cardStyle = 'border-slate-800 bg-[#0B0F17]';
-              if (isDigestBad) cardStyle = 'border-rose-500/70 bg-rose-500/5';
-              else if (isLinkBad || isUpstreamBroken) cardStyle = 'border-amber-500/50 bg-amber-500/5';
-              else if (detail?.digestValid && detail?.prevLinkValid) cardStyle = 'border-emerald-500/35 bg-[#0B0F17]';
+              let cardStyle = 'border-[#E5EAF1] bg-[#F8FAFC]';
+              if (isDigestBad) cardStyle = 'border-red-300 bg-red-50/60';
+              else if (isLinkBad || isUpstreamBroken) cardStyle = 'border-amber-300 bg-amber-50/60';
+              else if (detail?.digestValid && detail?.prevLinkValid) cardStyle = 'border-green-200 bg-green-50/35';
 
               return (
                 <div key={ev.eventId}>
                   <div className={`rounded-xl border p-4 ${cardStyle}`}>
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 flex-wrap">
-                        <span className="text-xs font-mono text-slate-500 tabular-nums">
+                        <span className="text-xs font-mono text-[#94A3B8] tabular-nums">
                           Event {idx + 1}
                         </span>
-                        <span className="text-xs font-semibold text-white">{ev.label}</span>
-                        <span className="text-[11px] font-mono text-cyan-400">{ev.eventId}</span>
+                        <span className="text-xs font-semibold text-[#172033]">{ev.label}</span>
+                        <span className="text-[11px] font-mono font-medium text-[#0D9488]">{ev.eventId}</span>
                         {ev.isTamperedDemo && (
-                          <span className="text-[11px] text-rose-400 font-medium">
+                          <span className="text-[11px] text-[#DC2626] font-medium">
                             · Demo edit applied
                           </span>
                         )}
@@ -370,19 +371,19 @@ export function IntegrityVerificationView({
                       <div className="flex items-center gap-3">
                         {detail ? (
                           detail.issue ? (
-                            <span className="text-xs font-medium text-rose-400">
+                            <span className="text-xs font-semibold text-[#DC2626]">
                               {isDigestBad ? 'Digest mismatch' : isLinkBad ? 'Link mismatch' : 'Downstream affected'}
                             </span>
                           ) : (
-                            <span className="text-xs font-medium text-emerald-400">Match verified</span>
+                            <span className="text-xs font-semibold text-[#15803D]">Match verified</span>
                           )
                         ) : (
-                          <span className="text-xs text-slate-500">Pending verification</span>
+                          <span className="text-xs text-[#94A3B8]">Pending verification</span>
                         )}
                         <button
                           type="button"
                           onClick={() => handleSimulateTamper(ev.eventId)}
-                          className="text-[11px] text-slate-400 hover:text-rose-300 transition-colors"
+                          className="text-[11px] font-medium text-[#64748B] hover:text-[#DC2626] transition-colors"
                         >
                           Edit event
                         </button>
@@ -391,19 +392,19 @@ export function IntegrityVerificationView({
 
                     <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-3 text-[11px] font-mono">
                       <div>
-                        <span className="text-slate-500 block mb-0.5">Previous Hash</span>
-                        <span className="text-slate-400 break-all">{ev.prevHash}</span>
+                        <span className="text-[#94A3B8] block mb-0.5">Previous Hash</span>
+                        <span className="text-[#64748B] break-all">{ev.prevHash}</span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block mb-0.5">Stored Event Hash</span>
-                        <span className="text-slate-200 break-all">{ev.eventHash}</span>
+                        <span className="text-[#94A3B8] block mb-0.5">Stored Event Hash</span>
+                        <span className="text-[#172033] break-all">{ev.eventHash}</span>
                       </div>
                       {detail && (
                         <div className="lg:col-span-2">
-                          <span className="text-slate-500 block mb-0.5">Recomputed SHA-256 Hash</span>
+                          <span className="text-[#94A3B8] block mb-0.5">Recomputed SHA-256 Hash</span>
                           <span
-                            className={`break-all ${
-                              isDigestBad ? 'text-rose-300' : 'text-emerald-300'
+                            className={`break-all font-medium ${
+                              isDigestBad ? 'text-[#DC2626]' : 'text-[#15803D]'
                             }`}
                           >
                             {detail.recomputedHash}
@@ -413,13 +414,13 @@ export function IntegrityVerificationView({
                     </div>
 
                     {detail?.issue && (
-                      <p className="mt-2.5 text-xs text-rose-300">{detail.issue}</p>
+                      <p className="mt-2.5 text-xs font-medium text-[#DC2626]">{detail.issue}</p>
                     )}
                   </div>
 
                   {idx < events.length - 1 && (
                     <div className="flex justify-center py-1">
-                      <ArrowDown className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                      <ArrowDown className="h-3.5 w-3.5 text-[#CBD5E1]" aria-hidden="true" />
                     </div>
                   )}
                 </div>
@@ -430,14 +431,14 @@ export function IntegrityVerificationView({
       </div>
 
       {/* Recent Verification Reports Table */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800/70">
-          <h2 className="text-sm font-semibold text-white">Recent Verification Reports</h2>
+      <div className="pf-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E5EAF1]">
+          <h2 className="text-sm font-semibold text-[#172033]">Recent Verification Reports</h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
+              <tr className="border-b border-[#E5EAF1] bg-[#F8FAFC] text-[#64748B]">
                 <th className="py-2.5 px-5 font-medium">Check ID</th>
                 <th className="py-2.5 px-3 font-medium">Execution</th>
                 <th className="py-2.5 px-3 font-medium">Result</th>
@@ -447,28 +448,28 @@ export function IntegrityVerificationView({
                 <th className="py-2.5 px-5 font-medium text-right">Timestamp</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-[#E5EAF1]">
               {history.slice(0, 10).map((chk) => (
                 <tr
                   key={chk.checkId}
                   onClick={() => onSelectExecution(chk.executionId)}
-                  className="hover:bg-[#172133]/70 transition-colors cursor-pointer"
+                  className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
                 >
-                  <td className="py-2.5 px-5 font-mono text-slate-300">{chk.checkId}</td>
-                  <td className="py-2.5 px-3 font-mono text-cyan-400">{chk.executionId}</td>
+                  <td className="py-2.5 px-5 font-mono text-[#475569]">{chk.checkId}</td>
+                  <td className="py-2.5 px-3 font-mono font-medium text-[#0D9488]">{chk.executionId}</td>
                   <td className="py-2.5 px-3">
                     <IntegrityStatusText status={chk.status} />
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#172033]">
                     {chk.validEventsCount} / {chk.totalEventsChecked}
                   </td>
-                  <td className="py-2.5 px-3 font-mono text-slate-400">
+                  <td className="py-2.5 px-3 font-mono text-[#64748B]">
                     {chk.firstBrokenEventId ? formatShortHash(chk.firstBrokenEventId, 14, 4) : '—'}
                   </td>
-                  <td className="py-2.5 px-3 text-slate-400 truncate max-w-[140px]">
+                  <td className="py-2.5 px-3 text-[#64748B] truncate max-w-[140px]">
                     {chk.checkedBy}
                   </td>
-                  <td className="py-2.5 px-5 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                  <td className="py-2.5 px-5 text-right font-mono tabular-nums text-[#64748B] whitespace-nowrap">
                     {formatDateTime(chk.checkedAt)}
                   </td>
                 </tr>

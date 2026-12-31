@@ -69,64 +69,66 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Tool Activity</h1>
-        <p className="mt-1 text-sm text-slate-400">
+        <h1 className="text-2xl font-bold tracking-tight text-[#172033]">Tool Activity</h1>
+        <p className="mt-1 text-sm text-[#64748B]">
           Track external APIs, readers, and knowledge stores invoked by AI agents across all executions
         </p>
       </div>
 
       {error && (
-        <div className="rounded-xl bg-[#111826] border border-rose-500/40 p-4 text-xs text-rose-400">
+        <div className="rounded-xl bg-red-50 border border-red-200 p-4 text-xs text-[#DC2626]">
           {error}
         </div>
       )}
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5">
-          <h2 className="text-sm font-semibold text-white">Tool Call Volume</h2>
-          <p className="text-xs text-slate-400 mb-4">Succeeded vs. failed invocations by tool</p>
-          <div className="h-60">
+        <div className="pf-card p-5">
+          <h2 className="text-sm font-semibold text-[#172033]">Tool Call Volume</h2>
+          <p className="text-xs text-[#64748B] mb-4">Succeeded vs. failed invocations by tool</p>
+          <div className="h-60 bg-white">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={stats} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.1)" />
-                <XAxis dataKey="toolName" tick={{ fill: '#94A3B8', fontSize: 10 }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fill: '#94A3B8', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#E5EAF1" vertical={false} />
+                <XAxis dataKey="toolName" tick={{ fill: '#64748B', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: '#64748B', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: '#0B0F17',
-                    border: '1px solid rgba(148,163,184,0.22)',
-                    borderRadius: '8px',
+                    backgroundColor: '#FFFFFF',
+                    border: '1px solid #E5EAF1',
+                    borderRadius: '10px',
+                    boxShadow: '0 4px 12px rgba(23, 32, 51, 0.08)',
                     fontSize: '12px',
-                    color: '#E6ECF5',
+                    color: '#172033',
                   }}
                 />
-                <Bar dataKey="successCount" name="Succeeded" fill="#22D3EE" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="successCount" name="Succeeded" fill="#0D9488" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="failedCount" name="Failed" fill="#EF4444" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5">
-          <h2 className="text-sm font-semibold text-white">Average Latency (ms)</h2>
-          <p className="text-xs text-slate-400 mb-4">Mean execution duration per external tool</p>
-          <div className="h-60">
+        <div className="pf-card p-5">
+          <h2 className="text-sm font-semibold text-[#172033]">Average Latency (ms)</h2>
+          <p className="text-xs text-[#64748B] mb-4">Mean execution duration per external tool</p>
+          <div className="h-60 bg-white">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={stats} margin={{ top: 8, right: 12, left: -10, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.1)" />
-                <XAxis dataKey="toolName" tick={{ fill: '#94A3B8', fontSize: 10 }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fill: '#94A3B8', fontSize: 11 }} axisLine={false} tickLine={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#E5EAF1" vertical={false} />
+                <XAxis dataKey="toolName" tick={{ fill: '#64748B', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: '#64748B', fontSize: 11 }} axisLine={false} tickLine={false} />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: '#0B0F17',
-                    border: '1px solid rgba(148,163,184,0.22)',
-                    borderRadius: '8px',
+                    backgroundColor: '#FFFFFF',
+                    border: '1px solid #E5EAF1',
+                    borderRadius: '10px',
+                    boxShadow: '0 4px 12px rgba(23, 32, 51, 0.08)',
                     fontSize: '12px',
-                    color: '#E6ECF5',
+                    color: '#172033',
                   }}
                 />
-                <Bar dataKey="avgDurationMs" name="Avg Latency (ms)" fill="#8B5CF6" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="avgDurationMs" name="Avg Latency (ms)" fill="#6366F1" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -136,23 +138,25 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
       {/* Filters */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
-          <Search className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <Search className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter by tool, calling agent, or execution ID..."
-            className="w-full rounded-lg bg-[#111826] border border-slate-800 pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+            className="w-full rounded-xl bg-white border border-[#E5EAF1] pl-9 pr-3 py-2 text-xs text-[#172033] placeholder-[#94A3B8] focus:border-[#0D9488] focus:outline-none shadow-2xs"
           />
         </div>
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#111826] border border-slate-800 w-fit">
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-white border border-[#E5EAF1] shadow-2xs w-fit">
           {(['all', 'success', 'failed'] as const).map((st) => (
             <button
               key={st}
               type="button"
               onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md capitalize transition-colors ${
-                statusFilter === st ? 'bg-[#1E293B] text-white' : 'text-slate-400 hover:text-slate-200'
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg capitalize transition-colors ${
+                statusFilter === st
+                  ? 'bg-teal-50 text-[#0F766E] border border-teal-100'
+                  : 'text-[#64748B] border border-transparent hover:text-[#172033] hover:bg-slate-50'
               }`}
             >
               {st}
@@ -162,11 +166,11 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
       </div>
 
       {/* Invocation Log */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 overflow-hidden">
+      <div className="pf-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
+              <tr className="border-b border-[#E5EAF1] bg-[#F8FAFC] text-[#64748B]">
                 <th className="py-3 px-4 font-medium w-8" aria-label="Expand" />
                 <th className="py-3 px-3 font-medium">Tool Name</th>
                 <th className="py-3 px-3 font-medium">Calling Agent</th>
@@ -176,16 +180,16 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
                 <th className="py-3 px-5 font-medium">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-[#E5EAF1]">
               {loading ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center">
-                    <Loader2 className="h-5 w-5 animate-spin text-cyan-400 mx-auto" />
+                    <Loader2 className="h-5 w-5 animate-spin text-[#0D9488] mx-auto" />
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-500">
+                  <td colSpan={7} className="py-12 text-center text-[#94A3B8]">
                     No tool invocations match your filter.
                   </td>
                 </tr>
@@ -196,19 +200,19 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
                     <Fragment key={inv.invocationId}>
                       <tr
                         onClick={() => setExpandedId(isOpen ? null : inv.invocationId)}
-                        className="hover:bg-[#172133]/70 transition-colors cursor-pointer"
+                        className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
                       >
-                        <td className="py-3 px-4 text-slate-500">
+                        <td className="py-3 px-4 text-[#94A3B8]">
                           {isOpen ? (
                             <ChevronDown className="h-3.5 w-3.5" />
                           ) : (
                             <ChevronRight className="h-3.5 w-3.5" />
                           )}
                         </td>
-                        <td className="py-3 px-3 font-medium text-white whitespace-nowrap">
+                        <td className="py-3 px-3 font-semibold text-[#172033] whitespace-nowrap">
                           {inv.toolName}
                         </td>
-                        <td className="py-3 px-3 text-slate-300 whitespace-nowrap">
+                        <td className="py-3 px-3 text-[#475569] whitespace-nowrap">
                           {inv.callingAgent}
                         </td>
                         <td className="py-3 px-3">
@@ -218,15 +222,15 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
                               e.stopPropagation();
                               onInspectExecution(inv.executionId);
                             }}
-                            className="font-mono text-cyan-400 hover:underline whitespace-nowrap"
+                            className="font-mono font-medium text-[#0D9488] hover:underline whitespace-nowrap"
                           >
                             {inv.executionId}
                           </button>
                         </td>
-                        <td className="py-3 px-3 font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                        <td className="py-3 px-3 font-mono tabular-nums text-[#64748B] whitespace-nowrap">
                           {formatDateTime(inv.invokedAt)}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-300">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-[#172033]">
                           {formatDuration(inv.durationMs)}
                         </td>
                         <td className="py-3 px-5">
@@ -234,18 +238,18 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
                         </td>
                       </tr>
                       {isOpen && (
-                        <tr key={`${inv.invocationId}-detail`} className="bg-[#0B0F17]">
+                        <tr key={`${inv.invocationId}-detail`} className="bg-[#F8FAFC]">
                           <td colSpan={7} className="px-6 py-4">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                               <div>
-                                <div className="text-slate-400 mb-1.5">Input Metadata</div>
-                                <pre className="font-mono text-[11px] text-slate-200 bg-[#111826] border border-slate-800 rounded-lg p-3 overflow-x-auto">
+                                <div className="text-[#64748B] font-medium mb-1.5">Input Metadata</div>
+                                <pre className="font-mono text-[11px] text-[#172033] bg-white border border-[#E5EAF1] rounded-lg p-3 overflow-x-auto">
                                   {JSON.stringify(inv.inputMetadata, null, 2)}
                                 </pre>
                               </div>
                               <div>
-                                <div className="text-slate-400 mb-1.5">Output Metadata</div>
-                                <pre className="font-mono text-[11px] text-slate-200 bg-[#111826] border border-slate-800 rounded-lg p-3 overflow-x-auto">
+                                <div className="text-[#64748B] font-medium mb-1.5">Output Metadata</div>
+                                <pre className="font-mono text-[11px] text-[#172033] bg-white border border-[#E5EAF1] rounded-lg p-3 overflow-x-auto">
                                   {JSON.stringify(inv.outputMetadata, null, 2)}
                                 </pre>
                               </div>

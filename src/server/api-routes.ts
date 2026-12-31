@@ -229,67 +229,220 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
   });
 
   // OVERVIEW
-  router.get('/overview', async (_req, res) => {
+  router.get('/overview', async (req, res) => {
     try {
+      const rangeParam = String(req.query.range ?? '7d');
+      const range: '24h' | '7d' | '30d' =
+        rangeParam === '24h' || rangeParam === '30d' ? rangeParam : '7d';
+      const granParam = String(req.query.granularity ?? (range === '24h' ? 'hourly' : 'daily'));
+      const granularity: 'hourly' | 'daily' | 'weekly' =
+        granParam === 'hourly' || granParam === 'weekly' ? granParam : 'daily';
+
+      const nowMs = Date.now();
+      const rangeMs =
+        range === '24h' ? 24 * 3600 * 1000 : range === '7d' ? 7 * 24 * 3600 * 1000 : 30 * 24 * 3600 * 1000;
+      const currentStartMs = nowMs - rangeMs;
+      const prevStartMs = currentStartMs - rangeMs;
+      const comparisonLabel =
+        range === '24h' ? 'vs previous 24h' : range === '7d' ? 'vs previous 7 days' : 'vs previous 30 days';
+
       const [wfCountRow] = await db.select({ count: sql<number>`count(*)::int` }).from(workflows);
-      const [evCountRow] = await db.select({ count: sql<number>`count(*)::int` }).from(executionEvents);
-      const summaries = await loadExecutionSummaries();
+      const allSummaries = await loadExecutionSummaries();
       const anomalyRows = await db.select().from(anomalies).orderBy(desc(anomalies.detectedAt));
       const toolRows = await db.select().from(toolInvocations);
+      const checkRows = await db
+        .select()
+        .from(integrityChecks)
+        .orderBy(desc(integrityChecks.checkedAt))
+        .limit(40);
       const eventRows = await db
         .select({
+          executionId: executionEvents.executionId,
           agentName: executionEvents.agentName,
           durationMs: executionEvents.durationMs,
+          status: executionEvents.status,
+          eventTimestamp: executionEvents.eventTimestamp,
         })
         .from(executionEvents);
 
-      const successfulExecutions = summaries.filter((e) => e.status === 'success').length;
-      const failedExecutions = summaries.filter((e) => e.status === 'failed').length;
-      const verifiedExecutions = summaries.filter((e) => e.integrityStatus === 'verified').length;
-      const tamperedExecutions = summaries.filter((e) => e.integrityStatus === 'tampered').length;
-      const integrityVerificationRate =
-        summaries.length > 0 ? Math.round((verifiedExecutions / summaries.length) * 1000) / 10 : 100;
+      const execDbIdToRef = new Map(allSummaries.map((e) => [e.id, e.executionId]));
+      const execRefToStartedMs = new Map(
+        allSummaries.map((e) => [e.executionId, new Date(e.startedAt).getTime()]),
+      );
 
-      // Activity series grouped by day (last 7 buckets)
-      const buckets = new Map<string, { label: string; total: number; success: number; failed: number; events: number }>();
-      for (const e of [...summaries].reverse()) {
-        const dt = new Date(e.startedAt);
-        const key = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}-${dt.getUTCDate()}`;
-        const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-        if (!buckets.has(key)) {
-          buckets.set(key, { label, total: 0, success: 0, failed: 0, events: 0 });
+      // Filter current & previous period executions strictly from real DB timestamps
+      const currentSummaries = allSummaries.filter(
+        (e) => new Date(e.startedAt).getTime() >= currentStartMs,
+      );
+      const prevSummaries = allSummaries.filter((e) => {
+        const t = new Date(e.startedAt).getTime();
+        return t >= prevStartMs && t < currentStartMs;
+      });
+      const currentExecDbIds = new Set(currentSummaries.map((e) => e.id));
+      const prevExecDbIds = new Set(prevSummaries.map((e) => e.id));
+
+      const currentEvents = eventRows.filter((ev) => currentExecDbIds.has(ev.executionId));
+      const prevEvents = eventRows.filter((ev) => prevExecDbIds.has(ev.executionId));
+
+      const successfulExecutions = currentSummaries.filter((e) => e.status === 'success').length;
+      const failedExecutions = currentSummaries.filter((e) => e.status === 'failed').length;
+      const verifiedExecutions = currentSummaries.filter((e) => e.integrityStatus === 'verified').length;
+      const tamperedExecutions = currentSummaries.filter((e) => e.integrityStatus === 'tampered').length;
+      const pendingExecutions = Math.max(
+        0,
+        currentSummaries.length - verifiedExecutions - tamperedExecutions,
+      );
+      const integrityVerificationRate =
+        currentSummaries.length > 0
+          ? Math.round((verifiedExecutions / currentSummaries.length) * 1000) / 10
+          : 0;
+
+      const prevVerifiedCount = prevSummaries.filter((e) => e.integrityStatus === 'verified').length;
+      const prevVerifiedRate =
+        prevSummaries.length > 0
+          ? Math.round((prevVerifiedCount / prevSummaries.length) * 1000) / 10
+          : null;
+
+      // Active agents in current & previous periods
+      const activeAgentSet = new Set<string>();
+      for (const ev of currentEvents) {
+        if (ev.agentName !== 'User Request' && ev.agentName !== 'System Output') {
+          activeAgentSet.add(ev.agentName);
         }
-        const b = buckets.get(key)!;
-        b.total += 1;
-        b.events += e.totalEvents;
-        if (e.status === 'success') b.success += 1;
-        if (e.status === 'failed') b.failed += 1;
+      }
+      const prevAgentSet = new Set<string>();
+      for (const ev of prevEvents) {
+        if (ev.agentName !== 'User Request' && ev.agentName !== 'System Output') {
+          prevAgentSet.add(ev.agentName);
+        }
       }
 
-      // Agent activity distribution
-      const agentStats = new Map<string, { events: number; totalMs: number }>();
-      for (const ev of eventRows) {
+      // Period anomalies
+      const currentAnomalies = anomalyRows.filter(
+        (a) => a.detectedAt.getTime() >= currentStartMs,
+      );
+      const prevAnomalies = anomalyRows.filter((a) => {
+        const t = a.detectedAt.getTime();
+        return t >= prevStartMs && t < currentStartMs;
+      });
+
+      const pctDelta = (curr: number, prev: number): number | null => {
+        if (prev === 0) return null;
+        return Math.round(((curr - prev) / prev) * 1000) / 10;
+      };
+
+      const trends = {
+        totalExecutionsDeltaPct: pctDelta(currentSummaries.length, prevSummaries.length),
+        activeAgentsDeltaPct: pctDelta(activeAgentSet.size, prevAgentSet.size),
+        verifiedRateDeltaPts:
+          prevVerifiedRate !== null && currentSummaries.length > 0
+            ? Math.round((integrityVerificationRate - prevVerifiedRate) * 10) / 10
+            : null,
+        anomaliesDeltaCount:
+          prevSummaries.length > 0 || prevAnomalies.length > 0
+            ? currentAnomalies.length - prevAnomalies.length
+            : null,
+        comparisonLabel,
+      };
+
+      // Build activity time-series buckets according to selected granularity
+      const buckets = new Map<
+        string,
+        { label: string; sortTs: number; total: number; success: number; failed: number; events: number }
+      >();
+
+      const getBucket = (dt: Date) => {
+        if (granularity === 'hourly') {
+          const b = new Date(
+            Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate(), dt.getUTCHours()),
+          );
+          const key = b.toISOString();
+          const label = `${String(b.getUTCHours()).padStart(2, '0')}:00`;
+          return { key, label, sortTs: b.getTime() };
+        }
+        if (granularity === 'weekly') {
+          const day = dt.getUTCDay();
+          const diff = dt.getUTCDate() - day + (day === 0 ? -6 : 1);
+          const b = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), diff));
+          const key = b.toISOString().slice(0, 10);
+          const label = `Wk ${b.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`;
+          return { key, label, sortTs: b.getTime() };
+        }
+        const b = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+        const key = b.toISOString().slice(0, 10);
+        const label = b.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+        return { key, label, sortTs: b.getTime() };
+      };
+
+      for (const e of currentSummaries) {
+        const dt = new Date(e.startedAt);
+        const { key, label, sortTs } = getBucket(dt);
+        if (!buckets.has(key)) {
+          buckets.set(key, { label, sortTs, total: 0, success: 0, failed: 0, events: 0 });
+        }
+        const bucket = buckets.get(key)!;
+        bucket.total += 1;
+        bucket.events += e.totalEvents;
+        if (e.status === 'success') bucket.success += 1;
+        if (e.status === 'failed') bucket.failed += 1;
+      }
+
+      const activitySeries = Array.from(buckets.values())
+        .sort((a, b) => a.sortTs - b.sortTs)
+        .map(({ label, total, success, failed, events }) => ({
+          label,
+          total,
+          success,
+          failed,
+          events,
+        }));
+
+      // Agent activity distribution & task outcomes (for current range)
+      const agentStats = new Map<
+        string,
+        { execIds: Set<number>; events: number; succeeded: number; failed: number; totalMs: number }
+      >();
+      for (const ev of currentEvents) {
         if (ev.agentName === 'User Request' || ev.agentName === 'System Output') continue;
-        const curr = agentStats.get(ev.agentName) ?? { events: 0, totalMs: 0 };
+        const curr = agentStats.get(ev.agentName) ?? {
+          execIds: new Set<number>(),
+          events: 0,
+          succeeded: 0,
+          failed: 0,
+          totalMs: 0,
+        };
+        curr.execIds.add(ev.executionId);
         curr.events += 1;
+        if (ev.status === 'failed') curr.failed += 1;
+        else curr.succeeded += 1;
         curr.totalMs += ev.durationMs;
         agentStats.set(ev.agentName, curr);
       }
 
-      const agentDistribution = Array.from(agentStats.entries())
+      const agentActivity = Array.from(agentStats.entries())
         .map(([name, s]) => ({
           name,
+          executions: s.execIds.size,
           events: s.events,
+          succeededTasks: s.succeeded,
+          failedTasks: s.failed,
           avgDurationMs: s.events > 0 ? Math.round(s.totalMs / s.events) : 0,
         }))
         .sort((a, b) => b.events - a.events);
 
-      // Tool usage statistics
+      const agentDistribution = agentActivity.map((a) => ({
+        name: a.name,
+        events: a.events,
+        avgDurationMs: a.avgDurationMs,
+      }));
+
+      // Tool usage statistics (for current range)
+      const currentToolRows = toolRows.filter((inv) => currentExecDbIds.has(inv.executionId));
       const toolMap = new Map<
         string,
         { total: number; success: number; failed: number; totalMs: number; callers: Set<string> }
       >();
-      for (const inv of toolRows) {
+      for (const inv of currentToolRows) {
         const entry = toolMap.get(inv.toolName) ?? {
           total: 0,
           success: 0,
@@ -317,7 +470,74 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         }))
         .sort((a, b) => b.totalCalls - a.totalCalls);
 
-      const recentAnomalies: AnomalyDTO[] = anomalyRows.slice(0, 6).map((a) => ({
+      // Unified real security & integrity monitoring feed
+      const securityEvents: Array<{
+        id: string;
+        kind: 'verified' | 'integrity_mismatch' | 'anomaly';
+        title: string;
+        description: string;
+        executionId: string | null;
+        timestamp: string;
+        severity: 'verified' | 'warning' | 'critical' | 'info';
+        statusLabel: string;
+      }> = [];
+
+      for (const chk of checkRows.slice(0, 12)) {
+        const execRef = execDbIdToRef.get(chk.executionId) ?? null;
+        if (execRef && (execRefToStartedMs.get(execRef) ?? 0) < currentStartMs && currentSummaries.length > 0) {
+          continue;
+        }
+        const isOk = chk.status === 'verified';
+        securityEvents.push({
+          id: chk.checkId,
+          kind: isOk ? 'verified' : 'integrity_mismatch',
+          title: isOk ? 'Execution successfully verified' : 'Execution integrity mismatch',
+          description: isOk
+            ? `${chk.validEventsCount}/${chk.totalEventsChecked} SHA-256 chained events passed verification.`
+            : chk.firstBrokenEventId
+              ? `Hash-chain mismatch detected at event ${chk.firstBrokenEventId}.`
+              : chk.summary,
+          executionId: execRef,
+          timestamp: chk.checkedAt.toISOString(),
+          severity: isOk ? 'verified' : 'critical',
+          statusLabel: isOk ? 'Verified' : 'Critical',
+        });
+      }
+
+      for (const a of currentAnomalies.slice(0, 12)) {
+        const titleMap: Record<string, string> = {
+          unexpected_tool: 'Suspicious tool invocation',
+          unknown_agent: 'Unknown agent detected',
+          broken_hash_chain: 'Execution integrity mismatch',
+          missing_parent: 'Missing parent event link',
+          repeated_tool_failure: 'Repeated tool failure',
+          unusual_sequence: 'Unusual execution sequence',
+          unexpected_termination: 'Unexpected workflow termination',
+        };
+        const sev: 'warning' | 'critical' | 'info' =
+          a.severity === 'critical' || a.severity === 'high'
+            ? 'critical'
+            : a.severity === 'medium'
+              ? 'warning'
+              : 'info';
+        securityEvents.push({
+          id: a.alertId,
+          kind: 'anomaly',
+          title: titleMap[a.anomalyType] ?? 'Security anomaly detected',
+          description: a.description,
+          executionId: a.executionRef,
+          timestamp: a.detectedAt.toISOString(),
+          severity: sev,
+          statusLabel:
+            a.severity.charAt(0).toUpperCase() + a.severity.slice(1),
+        });
+      }
+
+      securityEvents.sort(
+        (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+      );
+
+      const recentAnomalies: AnomalyDTO[] = anomalyRows.slice(0, 8).map((a) => ({
         alertId: a.alertId,
         executionRef: a.executionRef,
         eventId: a.eventId,
@@ -333,22 +553,29 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       }));
 
       res.json({
+        range,
+        granularity,
         totalWorkflows: wfCountRow.count,
-        totalExecutions: summaries.length,
+        totalExecutions: currentSummaries.length,
+        activeAgents: activeAgentSet.size,
         successfulExecutions,
         failedExecutions,
-        recordedEvents: evCountRow.count,
+        recordedEvents: currentEvents.length,
         integrityVerificationRate,
         verifiedExecutions,
         tamperedExecutions,
-        detectedAnomalies: anomalyRows.length,
-        openCriticalAnomalies: anomalyRows.filter(
+        pendingExecutions,
+        detectedAnomalies: currentAnomalies.length,
+        openCriticalAnomalies: currentAnomalies.filter(
           (a) => a.status !== 'acknowledged' && (a.severity === 'critical' || a.severity === 'high'),
         ).length,
-        activitySeries: Array.from(buckets.values()),
+        trends,
+        activitySeries,
         agentDistribution,
+        agentActivity,
         toolStats,
-        recentExecutions: summaries.slice(0, 8),
+        securityEvents: securityEvents.slice(0, 10),
+        recentExecutions: currentSummaries,
         recentAnomalies,
       });
     } catch (err) {

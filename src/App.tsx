@@ -3,25 +3,32 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Activity,
   AlertTriangle,
+  Bell,
   Bot,
   Code2,
   GitBranch,
   LayoutDashboard,
+  LogOut,
   Menu,
   Play,
+  Search,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Workflow,
   Wrench,
   X,
 } from 'lucide-react';
 import type {
+  AnalyticsGranularity,
+  AnalyticsRange,
   ExecutionSummary,
   NavSection,
   OverviewStatsDTO,
   WorkflowSummary,
 } from './shared/types.ts';
-import { apiFetch, auth, signInWithGoogle } from './lib/firebase.ts';
+import { apiFetch, auth, logOut, signInWithGoogle } from './lib/firebase.ts';
+import { formatRelativeTime } from './lib/format.ts';
 import { BrandMark } from './components/BrandMark.tsx';
 import { RunDemoModal } from './components/RunDemoModal.tsx';
 import { OverviewView } from './views/OverviewView.tsx';
@@ -52,6 +59,13 @@ export default function App() {
   const [demoModalOpen, setDemoModalOpen] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
 
+  const [range, setRange] = useState<AnalyticsRange>('7d');
+  const [granularity, setGranularity] = useState<AnalyticsGranularity>('daily');
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+
   const [overview, setOverview] = useState<OverviewStatsDTO | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [executions, setExecutions] = useState<ExecutionSummary[]>([]);
@@ -71,7 +85,7 @@ export default function App() {
     setError(null);
     try {
       const [ovRes, wfRes, exRes] = await Promise.all([
-        apiFetch('/api/v1/overview'),
+        apiFetch(`/api/v1/overview?range=${encodeURIComponent(range)}&granularity=${encodeURIComponent(granularity)}`),
         apiFetch('/api/v1/workflows'),
         apiFetch('/api/v1/executions'),
       ]);
@@ -97,7 +111,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [range, granularity]);
 
   useEffect(() => {
     loadCoreData();
@@ -143,16 +157,25 @@ export default function App() {
     };
   }, [loadCoreData]);
 
+  function handleRangeChange(nextRange: AnalyticsRange) {
+    setRange(nextRange);
+    if (nextRange === '24h') setGranularity('hourly');
+    else if (nextRange === '30d' && granularity === 'hourly') setGranularity('weekly');
+    else if (nextRange === '7d' && granularity === 'hourly') setGranularity('daily');
+  }
+
   function handleInspectExecution(executionId: string) {
     setSelectedExecutionId(executionId);
     setActiveNav('inspector');
     setMobileMenuOpen(false);
+    setNotifOpen(false);
   }
 
   function handleVerifyExecution(executionId: string) {
     setSelectedExecutionId(executionId);
     setActiveNav('integrity');
     setMobileMenuOpen(false);
+    setNotifOpen(false);
   }
 
   function handleDemoCompleted(executionId: string, wasTampered: boolean) {
@@ -168,16 +191,18 @@ export default function App() {
   }
 
   const activeNavMeta = NAV_ITEMS.find((i) => i.id === activeNav) ?? NAV_ITEMS[0];
+  const openSecurityCount = overview?.openCriticalAnomalies ?? 0;
+  const userInitial = (firebaseUser?.displayName || firebaseUser?.email || 'P').charAt(0).toUpperCase();
 
   const SidebarContent = (
-    <div className="flex h-full flex-col bg-[#0D121D] border-r border-slate-800/80">
-      <div className="px-5 h-16 flex items-center gap-3 border-b border-slate-800/70 shrink-0">
+    <div className="flex h-full flex-col bg-white border-r border-[#E5EAF1]">
+      <div className="px-5 h-16 flex items-center gap-3 border-b border-[#E5EAF1] shrink-0">
         <BrandMark className="h-7 w-7 shrink-0" />
         <div className="min-w-0">
-          <div className="text-base font-semibold tracking-tight text-white leading-tight font-display">
+          <div className="text-base font-semibold tracking-tight text-[#172033] leading-tight font-display">
             ProofFlow
           </div>
-          <div className="text-[11px] text-slate-500 truncate">Verifiable AI Infrastructure</div>
+          <div className="text-[11px] text-[#64748B] truncate">Verifiable AI Infrastructure</div>
         </div>
       </div>
 
@@ -193,20 +218,20 @@ export default function App() {
                 setActiveNav(item.id);
                 setMobileMenuOpen(false);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                 isActive
-                  ? 'bg-[#172133] text-white'
-                  : 'text-slate-400 hover:text-slate-100 hover:bg-[#131B2A]'
+                  ? 'bg-teal-50 text-[#0F766E] border border-teal-100'
+                  : 'text-[#475569] border border-transparent hover:text-[#172033] hover:bg-slate-50'
               }`}
             >
               <Icon
-                className={`h-4 w-4 shrink-0 ${isActive ? 'text-cyan-400' : 'text-slate-500'}`}
+                className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#0D9488]' : 'text-[#0D9488]/75'}`}
                 aria-hidden="true"
               />
               <span className="truncate">{item.label}</span>
-              {item.id === 'anomalies' && (overview?.openCriticalAnomalies ?? 0) > 0 && (
-                <span className="ml-auto font-mono text-[10px] text-rose-400 tabular-nums">
-                  {overview!.openCriticalAnomalies}
+              {item.id === 'anomalies' && openSecurityCount > 0 && (
+                <span className="ml-auto font-mono text-[10px] font-semibold text-[#DC2626] bg-red-50 border border-red-200 rounded-md px-1.5 py-0.5 tabular-nums">
+                  {openSecurityCount}
                 </span>
               )}
             </button>
@@ -214,12 +239,12 @@ export default function App() {
         })}
       </nav>
 
-      <div className="px-4 py-3.5 border-t border-slate-800/70 text-[11px] text-slate-500 space-y-1.5">
-        <div className="flex items-center gap-2 text-slate-400">
-          <Activity className={`h-3.5 w-3.5 ${wsConnected ? 'text-emerald-400' : 'text-slate-500'}`} />
+      <div className="px-4 py-3.5 border-t border-[#E5EAF1] text-[11px] text-[#64748B] space-y-1.5 bg-[#FAFCFF]">
+        <div className="flex items-center gap-2 text-[#475569] font-medium">
+          <Activity className={`h-3.5 w-3.5 ${wsConnected ? 'text-[#0D9488]' : 'text-[#94A3B8]'}`} />
           <span>{wsConnected ? 'Live stream connected' : 'Stream reconnecting'}</span>
         </div>
-        <p className="text-[11px] text-slate-500 leading-snug">
+        <p className="text-[11px] text-[#94A3B8] leading-snug">
           Every AI Action. Every Decision. Verifiably Recorded.
         </p>
       </div>
@@ -227,7 +252,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-[#E6ECF5] flex">
+    <div className="min-h-screen bg-[#F5F7FB] text-[#172033] flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-[252px] shrink-0 sticky top-0 h-screen">
         {SidebarContent}
@@ -236,18 +261,18 @@ export default function App() {
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-[260px] h-full relative z-10">{SidebarContent}</div>
+          <div className="w-[260px] h-full relative z-10 shadow-xl">{SidebarContent}</div>
           <button
             type="button"
             aria-label="Close navigation menu"
-            className="flex-1 bg-black/70 backdrop-blur-sm"
+            className="flex-1 bg-[#172033]/35 backdrop-blur-sm"
             onClick={() => setMobileMenuOpen(false)}
           />
           <button
             type="button"
             aria-label="Close menu"
             onClick={() => setMobileMenuOpen(false)}
-            className="absolute top-4 left-[268px] p-2 rounded-lg bg-[#111826] text-slate-200 z-20"
+            className="absolute top-4 left-[268px] p-2 rounded-lg bg-white border border-[#E5EAF1] text-[#172033] shadow-sm z-20"
           >
             <X className="h-4 w-4" />
           </button>
@@ -256,62 +281,253 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar — clean breadcrumb + primary action + account */}
-        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 bg-[#0B0F17]/95 backdrop-blur border-b border-slate-800/80 flex items-center justify-between gap-4">
+        {/* Top Bar with Search, Notifications, User Profile Dropdown & Run Demo */}
+        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 bg-white/95 backdrop-blur border-b border-[#E5EAF1] flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 rounded-lg text-slate-400 hover:bg-[#111826] hover:text-white"
+              className="lg:hidden p-2 rounded-lg text-[#64748B] hover:bg-slate-100 hover:text-[#172033]"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center gap-2 text-xs min-w-0">
-              <span className="text-slate-500 whitespace-nowrap">ProofFlow</span>
-              <span className="text-slate-600" aria-hidden="true">/</span>
-              <span className="text-slate-200 font-medium truncate">{activeNavMeta.label}</span>
+              <span className="text-[#64748B] whitespace-nowrap">ProofFlow</span>
+              <span className="text-[#CBD5E1]" aria-hidden="true">/</span>
+              <span className="text-[#172033] font-semibold truncate">{activeNavMeta.label}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {firebaseUser ? (
-              <button
-                type="button"
-                onClick={() => setActiveNav('settings')}
-                className="hidden sm:inline-flex items-center gap-2 text-xs text-slate-300 hover:text-white transition-colors whitespace-nowrap"
-              >
-                <span className="max-w-[160px] truncate">{firebaseUser.email}</span>
-              </button>
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {/* Global Search Toggle / Input */}
+            {searchOpen ? (
+              <div className="flex items-center gap-1.5 rounded-xl bg-[#F8FAFC] border border-[#E5EAF1] focus-within:border-[#0D9488] px-2.5 py-1.5 transition-colors">
+                <Search className="h-3.5 w-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={globalSearch}
+                  onChange={(e) => {
+                    setGlobalSearch(e.target.value);
+                    if (activeNav !== 'overview') setActiveNav('overview');
+                  }}
+                  placeholder="Search executions..."
+                  className="w-36 sm:w-48 bg-transparent text-xs text-[#172033] placeholder-[#94A3B8] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setGlobalSearch('');
+                  }}
+                  aria-label="Clear and close search"
+                  className="text-[#94A3B8] hover:text-[#172033]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
-                onClick={() => signInWithGoogle().catch(() => setActiveNav('settings'))}
-                className="hidden sm:inline-flex items-center px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Search executions"
+                className="p-2 rounded-xl text-[#64748B] bg-white border border-[#E5EAF1] hover:text-[#172033] hover:bg-slate-50 transition-colors"
               >
-                Sign in
+                <Search className="h-4 w-4" />
               </button>
             )}
 
+            {/* Security Notifications Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen((o) => !o);
+                  setProfileOpen(false);
+                }}
+                aria-label="Security notifications"
+                className="relative p-2 rounded-xl text-[#64748B] bg-white border border-[#E5EAF1] hover:text-[#172033] hover:bg-slate-50 transition-colors"
+              >
+                <Bell className="h-4 w-4" />
+                {openSecurityCount > 0 && (
+                  <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full bg-[#EF4444] text-[10px] font-mono font-semibold text-white flex items-center justify-center">
+                    {openSecurityCount}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close notifications"
+                    className="fixed inset-0 z-20 cursor-default"
+                    onClick={() => setNotifOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 z-30 rounded-2xl bg-white border border-[#E5EAF1] shadow-xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-[#E5EAF1] flex items-center justify-between bg-[#F8FAFC]">
+                      <span className="text-xs font-semibold text-[#172033]">Security Notifications</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          setActiveNav('anomalies');
+                        }}
+                        className="text-[11px] font-medium text-[#0D9488] hover:text-[#0F766E] hover:underline"
+                      >
+                        View all
+                      </button>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto divide-y divide-[#E5EAF1]">
+                      {(overview?.securityEvents ?? []).length === 0 ? (
+                        <p className="p-5 text-center text-xs text-[#64748B]">
+                          No recent security notifications.
+                        </p>
+                      ) : (
+                        (overview?.securityEvents ?? []).slice(0, 6).map((ev) => (
+                          <button
+                            key={`${ev.kind}-${ev.id}`}
+                            type="button"
+                            onClick={() => {
+                              if (ev.executionId) {
+                                if (ev.kind === 'verified' || ev.kind === 'integrity_mismatch') {
+                                  handleVerifyExecution(ev.executionId);
+                                } else {
+                                  handleInspectExecution(ev.executionId);
+                                }
+                              } else {
+                                setNotifOpen(false);
+                                setActiveNav('anomalies');
+                              }
+                            }}
+                            className="w-full px-4 py-3 text-left hover:bg-[#F8FAFC] transition-colors flex items-start gap-2.5"
+                          >
+                            {ev.severity === 'verified' ? (
+                              <ShieldCheck className="h-4 w-4 text-[#16A34A] shrink-0 mt-0.5" />
+                            ) : (
+                              <ShieldAlert
+                                className={`h-4 w-4 shrink-0 mt-0.5 ${
+                                  ev.severity === 'critical' ? 'text-[#EF4444]' : 'text-[#F59E0B]'
+                                }`}
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-semibold text-[#172033] truncate">{ev.title}</span>
+                                <span className="text-[10px] font-mono text-[#94A3B8] shrink-0">
+                                  {formatRelativeTime(ev.timestamp)}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-[#64748B] line-clamp-2">
+                                {ev.description}
+                              </p>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Run Demo Primary Action */}
             <button
               type="button"
               onClick={() => setDemoModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-xl hover:bg-[#0F766E] transition-colors whitespace-nowrap shrink-0 shadow-xs"
             >
               <Play className="h-3.5 w-3.5" />
               <span>Run Demo</span>
             </button>
+
+            {/* User Profile Avatar & Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileOpen((o) => !o);
+                  setNotifOpen(false);
+                }}
+                aria-label="User profile menu"
+                className="flex items-center gap-2 rounded-xl bg-white border border-[#E5EAF1] hover:bg-slate-50 p-1 pr-2.5 transition-colors"
+              >
+                <div className="h-7 w-7 rounded-lg bg-[#0D9488] text-xs font-semibold text-white flex items-center justify-center shrink-0">
+                  {userInitial}
+                </div>
+                <span className="hidden md:inline text-xs font-medium text-[#172033] max-w-[120px] truncate">
+                  {firebaseUser ? firebaseUser.displayName || firebaseUser.email : 'Guest'}
+                </span>
+              </button>
+
+              {profileOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close profile menu"
+                    className="fixed inset-0 z-20 cursor-default"
+                    onClick={() => setProfileOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-56 z-30 rounded-xl bg-white border border-[#E5EAF1] py-1.5 text-xs shadow-xl">
+                    <div className="px-3.5 py-2 border-b border-[#E5EAF1]">
+                      <div className="font-semibold text-[#172033] truncate">
+                        {firebaseUser ? firebaseUser.displayName || 'Developer' : 'Guest Viewer'}
+                      </div>
+                      <div className="text-[11px] text-[#64748B] truncate">
+                        {firebaseUser ? firebaseUser.email : 'Sign in for API keys & settings'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        setActiveNav('settings');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-[#172033] hover:bg-[#F8FAFC] flex items-center gap-2"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-[#64748B]" />
+                      <span>Settings & API Keys</span>
+                    </button>
+                    {firebaseUser ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          logOut();
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-[#DC2626] hover:bg-red-50 flex items-center gap-2"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Sign out</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          signInWithGoogle().catch(() => setActiveNav('settings'));
+                        }}
+                        className="w-full px-3.5 py-2 text-left font-medium text-[#0D9488] hover:bg-teal-50 flex items-center gap-2"
+                      >
+                        <span>Sign in with Google</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </header>
 
         {/* Inline Notification Toast */}
         {toast && (
-          <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 rounded-lg bg-[#111826] border border-cyan-500/40 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-cyan-200">
+          <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 rounded-xl bg-teal-50 border border-teal-200 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-medium text-[#0F766E]">
             <span>{toast}</span>
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="text-slate-400 hover:text-white"
+              className="text-[#0D9488] hover:text-[#0F766E]"
               aria-label="Dismiss notification"
             >
               <X className="h-3.5 w-3.5" />
@@ -323,9 +539,15 @@ export default function App() {
           {activeNav === 'overview' && (
             <OverviewView
               data={overview}
+              allExecutions={executions}
               loading={loading}
               error={error}
-              onRetry={loadCoreData}
+              range={range}
+              granularity={granularity}
+              globalSearch={globalSearch}
+              onRangeChange={handleRangeChange}
+              onGranularityChange={setGranularity}
+              onRefresh={loadCoreData}
               onNavigate={setActiveNav}
               onInspectExecution={handleInspectExecution}
               onVerifyExecution={handleVerifyExecution}

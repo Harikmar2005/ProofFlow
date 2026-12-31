@@ -8,17 +8,20 @@
 }
 
 :root {
-  color-scheme: dark;
-  --pf-canvas: #0b0f17;
-  --pf-surface: #111826;
-  --pf-elevated: #172133;
-  --pf-border: rgba(148, 163, 184, 0.14);
-  --pf-border-strong: rgba(148, 163, 184, 0.24);
-  --pf-text: #e6ecf5;
-  --pf-muted: #8b9bb4;
-  --pf-accent-blue: #3b82f6;
-  --pf-accent-cyan: #22d3ee;
-  --pf-accent-violet: #8b5cf6;
+  color-scheme: light;
+  --pf-canvas: #f5f7fb;
+  --pf-surface: #ffffff;
+  --pf-elevated: #f8fafc;
+  --pf-border: #e5eaf1;
+  --pf-border-strong: #cbd5e1;
+  --pf-text: #172033;
+  --pf-secondary: #64748b;
+  --pf-muted: #94a3b8;
+  --pf-accent-teal: #0d9488;
+  --pf-accent-indigo: #6366f1;
+  --pf-success: #16a34a;
+  --pf-warning: #f59e0b;
+  --pf-error: #ef4444;
 }
 
 @layer base {
@@ -27,7 +30,6 @@
     background-color: var(--pf-canvas);
     color: var(--pf-text);
     font-family: var(--font-sans);
-    letter-spacing: 0.005em;
   }
 
   h1,
@@ -50,34 +52,41 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* React Flow dark theme overrides */
+.pf-card {
+  background-color: #ffffff;
+  border: 1px solid #e5eaf1;
+  box-shadow: 0 1px 2px rgba(23, 32, 51, 0.04), 0 1px 3px rgba(23, 32, 51, 0.03);
+}
+
+/* React Flow light theme overrides */
 .react-flow__attribution {
   display: none !important;
 }
 
 .react-flow__controls {
-  background: #111826 !important;
-  border: 1px solid rgba(148, 163, 184, 0.18) !important;
-  border-radius: 8px !important;
+  background: #ffffff !important;
+  border: 1px solid #e5eaf1 !important;
+  border-radius: 10px !important;
   overflow: hidden;
-  box-shadow: none !important;
+  box-shadow: 0 1px 3px rgba(23, 32, 51, 0.08) !important;
 }
 
 .react-flow__controls-button {
-  background: #111826 !important;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12) !important;
-  fill: #cbd5e1 !important;
-  color: #cbd5e1 !important;
+  background: #ffffff !important;
+  border-bottom: 1px solid #e5eaf1 !important;
+  fill: #475569 !important;
+  color: #475569 !important;
 }
 
 .react-flow__controls-button:hover {
-  background: #1a2438 !important;
+  background: #f1f5f9 !important;
 }
 
 .react-flow__minimap {
-  background: #0d131f !important;
-  border: 1px solid rgba(148, 163, 184, 0.16) !important;
-  border-radius: 8px !important;
+  background: #ffffff !important;
+  border: 1px solid #e5eaf1 !important;
+  border-radius: 10px !important;
+  box-shadow: 0 1px 3px rgba(23, 32, 51, 0.06) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

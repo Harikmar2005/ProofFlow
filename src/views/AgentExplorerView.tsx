@@ -22,33 +22,33 @@ function AgentGraphNode({ data }: NodeProps<Node<AgentNodeData>>) {
   const { agent } = data;
   return (
     <div
-      className={`w-[220px] rounded-xl bg-[#111826] border px-4 py-3 ${
-        agent.isRegistered ? 'border-slate-700/80' : 'border-orange-500/70'
+      className={`w-[220px] rounded-xl bg-white border shadow-sm px-4 py-3 ${
+        agent.isRegistered ? 'border-[#E5EAF1]' : 'border-amber-400'
       }`}
     >
-      <Handle type="target" position={Position.Left} className="!bg-slate-600 !border-slate-900 !w-2 !h-2" />
+      <Handle type="target" position={Position.Left} className="!bg-[#94A3B8] !border-white !w-2 !h-2" />
       <div className="flex items-center gap-2.5">
-        <div className="h-8 w-8 rounded-lg bg-[#0B0F17] border border-slate-800 flex items-center justify-center shrink-0">
+        <div className="h-8 w-8 rounded-lg bg-[#F8FAFC] border border-[#E5EAF1] flex items-center justify-center shrink-0">
           {agent.isRegistered ? (
-            <Bot className="h-4 w-4 text-violet-400" />
+            <Bot className="h-4 w-4 text-[#6366F1]" />
           ) : (
-            <AlertTriangle className="h-4 w-4 text-orange-400" />
+            <AlertTriangle className="h-4 w-4 text-[#F59E0B]" />
           )}
         </div>
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-white truncate">{agent.name}</div>
-          <div className="text-[11px] text-slate-400 capitalize truncate">
+          <div className="text-xs font-semibold text-[#172033] truncate">{agent.name}</div>
+          <div className="text-[11px] text-[#64748B] capitalize truncate">
             {agent.isRegistered ? agent.agentType : 'Unregistered'}
           </div>
         </div>
       </div>
-      <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+      <div className="mt-2.5 pt-2 border-t border-[#E5EAF1] flex items-center justify-between text-[10px] font-mono text-[#64748B] tabular-nums">
         <span>{agent.executionCount} runs</span>
-        <span className={agent.successRate < 90 ? 'text-amber-400' : 'text-emerald-400'}>
+        <span className={agent.successRate < 90 ? 'text-[#B45309] font-medium' : 'text-[#15803D] font-medium'}>
           {agent.successRate.toFixed(1)}% ok
         </span>
       </div>
-      <Handle type="source" position={Position.Right} className="!bg-slate-600 !border-slate-900 !w-2 !h-2" />
+      <Handle type="source" position={Position.Right} className="!bg-[#94A3B8] !border-white !w-2 !h-2" />
     </div>
   );
 }
@@ -108,11 +108,13 @@ export function AgentExplorerView({ refreshToken }: { refreshToken: number }) {
         source: d.source,
         target: d.target,
         label: `${d.count} handoff${d.count === 1 ? '' : 's'}`,
-        labelStyle: { fill: '#CBD5E1', fontSize: 10, fontFamily: 'IBM Plex Mono' },
-        labelBgStyle: { fill: '#0B0F17', fillOpacity: 0.9 },
+        labelStyle: { fill: '#172033', fontSize: 10, fontFamily: 'IBM Plex Mono' },
+        labelBgStyle: { fill: '#FFFFFF', fillOpacity: 0.95, stroke: '#E5EAF1' },
+        labelBgPadding: [6, 3] as [number, number],
+        labelBgBorderRadius: 4,
         type: 'smoothstep',
         animated: true,
-        style: { stroke: '#8B5CF6', strokeWidth: Math.min(3, 1.2 + d.count * 0.2) },
+        style: { stroke: '#6366F1', strokeWidth: Math.min(3, 1.3 + d.count * 0.2) },
       }));
 
     return { nodes: builtNodes, edges: builtEdges };
@@ -121,33 +123,33 @@ export function AgentExplorerView({ refreshToken }: { refreshToken: number }) {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Agent Explorer</h1>
-        <p className="mt-1 text-sm text-slate-400">
+        <h1 className="text-2xl font-bold tracking-tight text-[#172033]">Agent Explorer</h1>
+        <p className="mt-1 text-sm text-[#64748B]">
           Monitor autonomous AI agents, success rates, execution durations, and inter-agent communication dependencies
         </p>
       </div>
 
       {error && (
-        <div className="rounded-xl bg-[#111826] border border-rose-500/40 p-4 text-xs text-rose-400">
+        <div className="rounded-xl bg-red-50 border border-red-200 p-4 text-xs text-[#DC2626]">
           {error}
         </div>
       )}
 
       {/* Interactive Agent Dependency Graph */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="pf-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E5EAF1] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-white">Agent Communication & Dependency Graph</h2>
-            <p className="text-xs text-slate-400">Observed handoff links derived from parent-child execution events</p>
+            <h2 className="text-sm font-semibold text-[#172033]">Agent Communication & Dependency Graph</h2>
+            <p className="text-xs text-[#64748B]">Observed handoff links derived from parent-child execution events</p>
           </div>
-          <span className="text-xs font-mono text-slate-400 tabular-nums">
+          <span className="text-xs font-mono text-[#64748B] tabular-nums">
             {agentsList.length} agents · {edges.length} links
           </span>
         </div>
-        <div className="h-[340px] bg-[#0D131F]">
+        <div className="h-[340px] bg-[#F8FAFC]">
           {loading ? (
             <div className="h-full flex items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+              <Loader2 className="h-5 w-5 animate-spin text-[#0D9488]" />
             </div>
           ) : (
             <ReactFlow
@@ -158,7 +160,7 @@ export function AgentExplorerView({ refreshToken }: { refreshToken: number }) {
               fitViewOptions={{ padding: 0.25 }}
               onNodeClick={(_e, n) => setSelectedAgent(n.data.agent)}
             >
-              <Background color="rgba(148,163,184,0.1)" gap={24} size={1} />
+              <Background color="#CBD5E1" gap={24} size={1.2} />
               <Controls showInteractive={false} />
             </ReactFlow>
           )}
@@ -167,29 +169,29 @@ export function AgentExplorerView({ refreshToken }: { refreshToken: number }) {
 
       {/* Selected Agent Summary */}
       {selectedAgent && (
-        <div className="rounded-xl bg-[#111826] border border-cyan-500/40 px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs">
+        <div className="pf-card border-teal-200 bg-teal-50/40 px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs">
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-mono text-cyan-400">{selectedAgent.agentId}</span>
-              <span aria-hidden="true">·</span>
-              <span className="text-white font-semibold">{selectedAgent.name}</span>
-              <span aria-hidden="true">·</span>
-              <span className="capitalize text-slate-400">{selectedAgent.agentType}</span>
+              <span className="font-mono font-medium text-[#0D9488]">{selectedAgent.agentId}</span>
+              <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+              <span className="text-[#172033] font-semibold">{selectedAgent.name}</span>
+              <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+              <span className="capitalize text-[#64748B]">{selectedAgent.agentType}</span>
             </div>
-            <p className="mt-1 text-slate-300">{selectedAgent.description}</p>
+            <p className="mt-1 text-[#475569]">{selectedAgent.description}</p>
           </div>
-          <div className="text-slate-400 shrink-0">
-            Tools used: <span className="text-slate-200">{selectedAgent.toolsUsed.join(', ') || 'None'}</span>
+          <div className="text-[#64748B] shrink-0">
+            Tools used: <span className="text-[#172033] font-medium">{selectedAgent.toolsUsed.join(', ') || 'None'}</span>
           </div>
         </div>
       )}
 
       {/* Agent Monitoring Table */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 overflow-hidden">
+      <div className="pf-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
+              <tr className="border-b border-[#E5EAF1] bg-[#F8FAFC] text-[#64748B]">
                 <th className="py-3 px-5 font-medium">Agent ID</th>
                 <th className="py-3 px-3 font-medium">Name</th>
                 <th className="py-3 px-3 font-medium">Type / Registry</th>
@@ -200,41 +202,41 @@ export function AgentExplorerView({ refreshToken }: { refreshToken: number }) {
                 <th className="py-3 px-5 font-medium text-right">Last Activity</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-[#E5EAF1]">
               {agentsList.map((agent) => (
                 <tr
                   key={agent.agentId}
                   onClick={() => setSelectedAgent(agent)}
-                  className="hover:bg-[#172133]/70 transition-colors cursor-pointer"
+                  className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
                 >
-                  <td className="py-3 px-5 font-mono text-cyan-400 whitespace-nowrap">{agent.agentId}</td>
-                  <td className="py-3 px-3 font-medium text-white whitespace-nowrap">{agent.name}</td>
+                  <td className="py-3 px-5 font-mono font-medium text-[#0D9488] whitespace-nowrap">{agent.agentId}</td>
+                  <td className="py-3 px-3 font-semibold text-[#172033] whitespace-nowrap">{agent.name}</td>
                   <td className="py-3 px-3">
                     {agent.isRegistered ? (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                      <span className="inline-flex items-center gap-1.5 text-[#15803D]">
                         <ShieldCheck className="h-3.5 w-3.5" />
-                        <span className="capitalize text-slate-300">{agent.agentType}</span>
+                        <span className="capitalize text-[#475569]">{agent.agentType}</span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 text-orange-400">
+                      <span className="inline-flex items-center gap-1.5 text-[#B45309]">
                         <AlertTriangle className="h-3.5 w-3.5" />
                         <span>Unregistered</span>
                       </span>
                     )}
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-200">
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-[#172033]">
                     {agent.executionCount}
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-400">
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-[#15803D] font-medium">
                     {agent.successRate.toFixed(1)}%
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-rose-400">
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-[#DC2626] font-medium">
                     {agent.failureRate.toFixed(1)}%
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-300">
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-[#475569]">
                     {formatDuration(agent.avgDurationMs)}
                   </td>
-                  <td className="py-3 px-5 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                  <td className="py-3 px-5 text-right font-mono tabular-nums text-[#64748B] whitespace-nowrap">
                     {agent.lastActivityAt ? formatRelativeTime(agent.lastActivityAt) : 'Idle'}
                   </td>
                 </tr>

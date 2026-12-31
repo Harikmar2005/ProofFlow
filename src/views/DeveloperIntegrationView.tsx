@@ -85,17 +85,17 @@ export function DeveloperIntegrationView({ onOpenSettings }: DeveloperIntegratio
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-white">
+          <h1 className="text-2xl font-bold tracking-tight text-[#172033]">
             Developer Integration
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
+          <p className="mt-1 text-sm text-[#64748B]">
             Instrument autonomous agents with the ProofFlow SDK or direct REST ingestion API
           </p>
         </div>
         <button
           type="button"
           onClick={onOpenSettings}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-xl hover:bg-[#0F766E] transition-colors whitespace-nowrap shrink-0 shadow-xs"
         >
           <span>Manage API Keys</span>
           <ArrowRight className="h-3.5 w-3.5" />
@@ -103,60 +103,60 @@ export function DeveloperIntegrationView({ onOpenSettings }: DeveloperIntegratio
       </div>
 
       {/* SDK Installation */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5">
+      <div className="pf-card p-5">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
-            <h2 className="text-sm font-semibold text-white">Python SDK Installation</h2>
-            <p className="text-xs text-slate-400">
-              Companion reference package included in <span className="font-mono text-slate-300">python-sdk/</span>
+            <h2 className="text-sm font-semibold text-[#172033]">Python SDK Installation</h2>
+            <p className="text-xs text-[#64748B]">
+              Companion reference package included in <span className="font-mono text-[#172033]">python-sdk/</span>
             </p>
           </div>
           <button
             type="button"
             onClick={() => handleCopy('install', INSTALL_SNIPPET)}
-            className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0D9488] hover:text-[#0F766E]"
           >
             {copiedKey === 'install' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             <span>{copiedKey === 'install' ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
-        <pre className="rounded-lg bg-[#0B0F17] border border-slate-800 px-4 py-3 text-xs font-mono text-cyan-300 overflow-x-auto">
+        <pre className="rounded-xl bg-[#F8FAFC] border border-[#E5EAF1] px-4 py-3 text-xs font-mono font-medium text-[#0F766E] overflow-x-auto">
           {INSTALL_SNIPPET}
         </pre>
       </div>
 
       {/* Code Examples */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-        <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5">
+        <div className="pf-card p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-white">Python Quickstart</h2>
+            <h2 className="text-sm font-semibold text-[#172033]">Python Quickstart</h2>
             <button
               type="button"
               onClick={() => handleCopy('python', PYTHON_SNIPPET)}
-              className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0D9488] hover:text-[#0F766E]"
             >
               {copiedKey === 'python' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>{copiedKey === 'python' ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
-          <pre className="rounded-lg bg-[#0B0F17] border border-slate-800 p-4 text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
+          <pre className="rounded-xl bg-[#F8FAFC] border border-[#E5EAF1] p-4 text-xs font-mono text-[#172033] overflow-x-auto leading-relaxed">
             {PYTHON_SNIPPET}
           </pre>
         </div>
 
-        <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5">
+        <div className="pf-card p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-white">REST Ingestion Example (cURL)</h2>
+            <h2 className="text-sm font-semibold text-[#172033]">REST Ingestion Example (cURL)</h2>
             <button
               type="button"
               onClick={() => handleCopy('curl', CURL_SNIPPET)}
-              className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0D9488] hover:text-[#0F766E]"
             >
               {copiedKey === 'curl' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>{copiedKey === 'curl' ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
-          <pre className="rounded-lg bg-[#0B0F17] border border-slate-800 p-4 text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
+          <pre className="rounded-xl bg-[#F8FAFC] border border-[#E5EAF1] p-4 text-xs font-mono text-[#172033] overflow-x-auto leading-relaxed">
             {CURL_SNIPPET}
           </pre>
         </div>
@@ -164,69 +164,75 @@ export function DeveloperIntegrationView({ onOpenSettings }: DeveloperIntegratio
 
       {/* Authentication Instructions & Event Schema */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-        <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5 space-y-3">
-          <h2 className="text-sm font-semibold text-white">Authentication Instructions</h2>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            Protected ingestion endpoints (<span className="font-mono text-cyan-400">POST /api/v1/executions</span> and <span className="font-mono text-cyan-400">POST /api/v1/events</span>) accept either a ProofFlow API key or a signed Firebase ID token.
+        <div className="pf-card p-5 space-y-3">
+          <h2 className="text-sm font-semibold text-[#172033]">Authentication Instructions</h2>
+          <p className="text-xs text-[#475569] leading-relaxed">
+            Protected ingestion endpoints (<span className="font-mono font-medium text-[#0D9488]">POST /api/v1/executions</span> and <span className="font-mono font-medium text-[#0D9488]">POST /api/v1/events</span>) accept either a ProofFlow API key or a signed Firebase ID token.
           </p>
-          <ul className="space-y-2 text-xs text-slate-400 list-disc pl-4">
+          <ul className="space-y-2 text-xs text-[#64748B] list-disc pl-4">
             <li>
-              Pass API keys via the <span className="font-mono text-slate-200">X-API-Key: pf_...</span> request header.
+              Pass API keys via the <span className="font-mono font-medium text-[#172033]">X-API-Key: pf_...</span> request header.
             </li>
             <li>
               Raw API keys are displayed once at creation and stored strictly as SHA-256 digests in PostgreSQL.
             </li>
             <li>
-              Browser dashboard mutations for profile settings and key revocation require <span className="font-mono text-slate-200">Authorization: Bearer &lt;token&gt;</span>.
+              Browser dashboard mutations for profile settings and key revocation require <span className="font-mono font-medium text-[#172033]">Authorization: Bearer &lt;token&gt;</span>.
             </li>
           </ul>
-          <p className="text-xs text-slate-500 pt-2 border-t border-slate-800/70">
-            Note: In this hosted workspace, the live backend runs Node.js/Express with PostgreSQL (Drizzle ORM). A companion FastAPI/SQLAlchemy blueprint is also provided under <span className="font-mono text-slate-400">backend-fastapi-reference/</span> for Python deployments.
+          <p className="text-xs text-[#64748B] pt-2 border-t border-[#E5EAF1]">
+            Note: In this hosted workspace, the live backend runs Node.js/Express with PostgreSQL (Drizzle ORM). A companion FastAPI/SQLAlchemy blueprint is also provided under <span className="font-mono text-[#475569]">backend-fastapi-reference/</span> for Python deployments.
           </p>
         </div>
 
-        <div className="rounded-xl bg-[#111826] border border-slate-800/80 p-5">
+        <div className="pf-card p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-white">Canonical Event Schema</h2>
+            <h2 className="text-sm font-semibold text-[#172033]">Canonical Event Schema</h2>
             <button
               type="button"
               onClick={() => handleCopy('schema', EVENT_SCHEMA)}
-              className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0D9488] hover:text-[#0F766E]"
             >
               {copiedKey === 'schema' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>{copiedKey === 'schema' ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
-          <pre className="rounded-lg bg-[#0B0F17] border border-slate-800 p-4 text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
+          <pre className="rounded-xl bg-[#F8FAFC] border border-[#E5EAF1] p-4 text-xs font-mono text-[#172033] overflow-x-auto leading-relaxed">
             {EVENT_SCHEMA}
           </pre>
         </div>
       </div>
 
       {/* REST API Endpoint Reference */}
-      <div className="rounded-xl bg-[#111826] border border-slate-800/80 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800/70">
-          <h2 className="text-sm font-semibold text-white">REST API Reference</h2>
+      <div className="pf-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E5EAF1]">
+          <h2 className="text-sm font-semibold text-[#172033]">REST API Reference</h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
+              <tr className="border-b border-[#E5EAF1] bg-[#F8FAFC] text-[#64748B]">
                 <th className="py-2.5 px-5 font-medium w-24">Method</th>
                 <th className="py-2.5 px-3 font-medium">Endpoint</th>
                 <th className="py-2.5 px-5 font-medium">Description</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-[#E5EAF1]">
               {ENDPOINTS.map((ep) => (
-                <tr key={`${ep.method}-${ep.path}`} className="hover:bg-[#172133]/50">
+                <tr key={`${ep.method}-${ep.path}`} className="hover:bg-[#F8FAFC]">
                   <td className="py-2.5 px-5 font-mono font-semibold">
-                    <span className={ep.method === 'POST' ? 'text-cyan-400' : 'text-emerald-400'}>
+                    <span
+                      className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] border ${
+                        ep.method === 'POST'
+                          ? 'bg-indigo-50 border-indigo-200 text-[#4338CA]'
+                          : 'bg-teal-50 border-teal-200 text-[#0F766E]'
+                      }`}
+                    >
                       {ep.method}
                     </span>
                   </td>
-                  <td className="py-2.5 px-3 font-mono text-slate-200">{ep.path}</td>
-                  <td className="py-2.5 px-5 text-slate-400">{ep.desc}</td>
+                  <td className="py-2.5 px-3 font-mono font-medium text-[#172033]">{ep.path}</td>
+                  <td className="py-2.5 px-5 text-[#64748B]">{ep.desc}</td>
                 </tr>
               ))}
             </tbody>
