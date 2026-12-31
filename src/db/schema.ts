@@ -18,6 +18,7 @@ export const users = pgTable('users', {
   displayName: text('display_name').notNull().default('Developer'),
   role: text('role').notNull().default('developer'), // admin | developer | auditor
   orgName: text('org_name').notNull().default('ProofFlow Open Source'),
+  orgId: text('org_id'), // server-managed org identifier (never user-editable via /settings)
   notificationPrefs: jsonb('notification_prefs')
     .$type<{
       emailCritical: boolean;
@@ -83,11 +84,15 @@ export const apiKeys = pgTable(
     keyHash: text('key_hash').notNull(),
     roleScope: text('role_scope').notNull().default('ingest'), // ingest | read | admin
     isActive: boolean('is_active').notNull().default(true),
+    expiresAt: timestamp('expires_at'),
+    revokedAt: timestamp('revoked_at'),
+    rotatedFromKeyId: text('rotated_from_key_id'),
     lastUsedAt: timestamp('last_used_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
     index('api_keys_user_idx').on(table.userId),
+    index('api_keys_expires_idx').on(table.expiresAt),
     uniqueIndex('api_keys_hash_unique_idx').on(table.keyHash),
   ],
 );
@@ -101,12 +106,17 @@ export const workflows = pgTable(
     description: text('description').notNull(),
     status: text('status').notNull().default('active'), // active | paused | archived
     ownerId: integer('owner_id').references(() => users.id, { onDelete: 'set null' }),
+    orgId: text('org_id'),
     isDemo: boolean('is_demo').notNull().default(false),
     tags: jsonb('tags').$type<string[]>().notNull().default([]),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('workflows_status_idx').on(table.status)],
+  (table) => [
+    index('workflows_status_idx').on(table.status),
+    index('workflows_owner_idx').on(table.ownerId),
+    index('workflows_org_idx').on(table.orgId),
+  ],
 );
 
 export const agents = pgTable('agents', {
@@ -138,6 +148,8 @@ export const executions = pgTable(
     durationMs: integer('duration_ms').notNull().default(0),
     totalEvents: integer('total_events').notNull().default(0),
     isDemo: boolean('is_demo').notNull().default(false),
+    ownerId: integer('owner_id').references(() => users.id, { onDelete: 'set null' }),
+    orgId: text('org_id'),
     triggeredBy: text('triggered_by').notNull().default('system-demo'),
     commitmentVersion: text('commitment_version'),
     merkleRoot: text('merkle_root'),
@@ -149,6 +161,8 @@ export const executions = pgTable(
   },
   (table) => [
     index('executions_workflow_idx').on(table.workflowId),
+    index('executions_owner_idx').on(table.ownerId),
+    index('executions_org_idx').on(table.orgId),
     index('executions_status_idx').on(table.status),
     index('executions_started_idx').on(table.startedAt),
     index('executions_signing_key_idx').on(table.signingKeyId),
@@ -179,6 +193,7 @@ export const executionEvents = pgTable(
     prevHash: text('prev_hash').notNull(),
     eventHash: text('event_hash').notNull(),
     hashVersion: text('hash_version').notNull().default('pf-ev-v1'), // existing rows remain pf-ev-v1; new rows write pf-ev-v2
+    idempotencyKey: text('idempotency_key'),
     originalBackup: jsonb('original_backup').$type<Record<string, unknown> | null>(),
     isTamperedDemo: boolean('is_tampered_demo').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -186,6 +201,7 @@ export const executionEvents = pgTable(
   (table) => [
     index('exec_events_execution_idx').on(table.executionId),
     uniqueIndex('exec_events_seq_unique_idx').on(table.executionId, table.sequenceIndex),
+    uniqueIndex('exec_events_idempotency_unique_idx').on(table.executionId, table.idempotencyKey),
   ],
 );
 
@@ -281,6 +297,37 @@ export const anomalies = pgTable(
     index('anomalies_status_idx').on(table.status),
     index('anomalies_execution_idx').on(table.executionId),
     index('anomalies_event_idx').on(table.eventId),
+  ],
+);
+
+export const securityAuditLogs = pgTable(
+  'security_audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    auditId: text('audit_id').notNull().unique(),
+    requestId: text('request_id'),
+    action: text('action').notNull(),
+    severity: text('severity').notNull().default('info'), // info | warning | high | critical
+    outcome: text('outcome').notNull(), // success | denied | failure
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorKeyId: text('actor_key_id'),
+    actorRole: text('actor_role'),
+    actorLabel: text('actor_label'),
+    orgId: text('org_id'),
+    resourceType: text('resource_type'),
+    resourceId: text('resource_id'),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    reason: text('reason'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('sec_audit_action_idx').on(table.action),
+    index('sec_audit_severity_idx').on(table.severity),
+    index('sec_audit_actor_idx').on(table.actorUserId),
+    index('sec_audit_resource_idx').on(table.resourceId),
+    index('sec_audit_created_idx').on(table.createdAt),
   ],
 );
 

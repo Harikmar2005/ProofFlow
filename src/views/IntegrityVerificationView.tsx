@@ -53,6 +53,23 @@ export function IntegrityVerificationView({
   const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [offlineResult, setOfflineResult] = useState<BrowserOfflineResult | null>(null);
   const [offlineFileName, setOfflineFileName] = useState<string | null>(null);
+  const [runningSuite, setRunningSuite] = useState(false);
+  const [suiteReport, setSuiteReport] = useState<{
+    executionId: string;
+    original: { status: VerificationStatus; verified: boolean; summary: string };
+    attacks: Array<{
+      attackId: string;
+      label: string;
+      description: string;
+      verification: {
+        status: VerificationStatus;
+        verified: boolean;
+        issues: string[];
+        summary: string;
+      };
+    }>;
+    allAttacksDetected: boolean;
+  } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,6 +108,7 @@ export function IntegrityVerificationView({
   useEffect(() => {
     if (!activeExec) return;
     setFeedback(null);
+    setSuiteReport(null);
     loadExecutionData(activeExec.executionId);
   }, [activeExec?.executionId]);
 
@@ -213,6 +231,33 @@ export function IntegrityVerificationView({
       setError(err instanceof Error ? err.message : 'Unable to download proof bundle.');
     } finally {
       setDownloadingBundle(false);
+    }
+  }
+
+  async function handleRunTamperSuite() {
+    if (!activeExec || runningSuite) return;
+    setRunningSuite(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch(
+        `/api/v1/executions/${encodeURIComponent(activeExec.executionId)}/tamper-bundle-demo`,
+        { method: 'POST' },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not run proof bundle tamper suite.');
+      }
+      setSuiteReport(data);
+      setFeedback(
+        data.allAttacksDetected
+          ? `Non-destructive tamper suite complete: original verified, all ${data.attacks.length} cloned attacks detected.`
+          : 'Tamper suite completed with unexpected verification results — inspect rows below.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to run tamper suite.');
+    } finally {
+      setRunningSuite(false);
     }
   }
 
@@ -389,6 +434,20 @@ export function IntegrityVerificationView({
                 {downloadingBundle ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                 <span>Download Proof</span>
               </button>
+              <button
+                type="button"
+                disabled={runningSuite || !activeExec.finalizedAt}
+                onClick={handleRunTamperSuite}
+                title={
+                  activeExec.finalizedAt
+                    ? 'Test 8 tamper attacks against cloned copies of this proof bundle without altering the database'
+                    : 'Finalize execution first'
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#4338CA] bg-indigo-50 border border-indigo-200 rounded-xl hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                {runningSuite ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+                <span>Run 8-Attack Tamper Suite</span>
+              </button>
               <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0F766E] bg-teal-50 border border-teal-200 rounded-xl hover:bg-teal-100 cursor-pointer transition-colors whitespace-nowrap">
                 <Upload className="h-3.5 w-3.5" />
                 <span>Verify Bundle Offline</span>
@@ -405,6 +464,70 @@ export function IntegrityVerificationView({
               </label>
             </div>
           </div>
+
+          {suiteReport && (
+            <div className="rounded-xl border border-[#E5EAF1] bg-[#F8FAFC] p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-[#172033]">
+                  <ShieldCheck className="h-4 w-4 text-[#0D9488]" />
+                  <span>Non-Destructive Proof Bundle Tamper Suite</span>
+                  <span className="font-mono font-normal text-[#64748B]">
+                    ({suiteReport.executionId})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSuiteReport(null)}
+                  className="text-[11px] text-[#64748B] hover:text-[#172033]"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <p className="text-[11px] text-[#64748B]">
+                Every attack ran on an isolated in-memory clone of the signed proof bundle. The original stored execution was never modified.
+              </p>
+              <div className="overflow-x-auto rounded-lg border border-[#E5EAF1] bg-white">
+                <table className="w-full text-left text-[11px]">
+                  <thead>
+                    <tr className="border-b border-[#E5EAF1] bg-[#F8FAFC] text-[#64748B]">
+                      <th className="py-2 px-3 font-medium">Scenario</th>
+                      <th className="py-2 px-3 font-medium">Result</th>
+                      <th className="py-2 px-3 font-medium">First Detection Signal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5EAF1]">
+                    <tr className="bg-green-50/40">
+                      <td className="py-2 px-3 font-semibold text-[#172033]">Original Signed Bundle</td>
+                      <td className="py-2 px-3 font-mono font-semibold text-[#15803D]">
+                        {suiteReport.original.verified ? 'VERIFIED' : suiteReport.original.status.toUpperCase()}
+                      </td>
+                      <td className="py-2 px-3 text-[#475569]">{suiteReport.original.summary}</td>
+                    </tr>
+                    {suiteReport.attacks.map((atk) => (
+                      <tr key={atk.attackId}>
+                        <td className="py-2 px-3">
+                          <div className="font-medium text-[#172033]">{atk.label}</div>
+                          <div className="text-[10px] text-[#64748B]">{atk.description}</div>
+                        </td>
+                        <td className="py-2 px-3 font-mono font-semibold whitespace-nowrap">
+                          {!atk.verification.verified ? (
+                            <span className="text-[#DC2626]">
+                              {atk.verification.status.toUpperCase()}
+                            </span>
+                          ) : (
+                            <span className="text-[#B45309]">BYPASSED</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-[#475569] max-w-md">
+                          {atk.verification.issues[0] ?? atk.verification.summary}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {offlineResult && (() => {
             const style = statusBannerStyle(offlineResult.status);

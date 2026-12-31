@@ -1,14 +1,21 @@
 import 'dotenv/config';
-import express from 'express';
+import crypto from 'node:crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
-import { db } from './src/db/index.ts';
+import { checkDbReadiness, closePool, db } from './src/db/index.ts';
 import { executions, workflows } from './src/db/schema.ts';
+import { canAccessTenantResource } from './src/middleware/auth.ts';
 import { createApiRouter } from './src/server/api-routes.ts';
-import { createRealtimeServer, type WsAuthenticatedUser } from './src/server/realtime.ts';
+import {
+  buildAllowedOriginSet,
+  createRealtimeServer,
+  isOriginAllowed,
+  type WsAuthenticatedUser,
+} from './src/server/realtime.ts';
 import { getSigningKeyRegistry } from './src/server/signing.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,6 +30,8 @@ async function canAccessExecution(user: WsAuthenticatedUser, executionId: string
     .select({
       workflowId: executions.workflowId,
       isDemo: executions.isDemo,
+      ownerId: executions.ownerId,
+      orgId: executions.orgId,
       triggeredBy: executions.triggeredBy,
     })
     .from(executions)
@@ -31,20 +40,108 @@ async function canAccessExecution(user: WsAuthenticatedUser, executionId: string
   if (execRow.isDemo) return true;
 
   const [wfRow] = await db
-    .select({ ownerId: workflows.ownerId })
+    .select({ ownerId: workflows.ownerId, orgId: workflows.orgId })
     .from(workflows)
     .where(eq(workflows.id, execRow.workflowId));
 
-  if (wfRow?.ownerId != null) {
-    return wfRow.ownerId === user.userId;
-  }
-  return Boolean(user.label && execRow.triggeredBy === user.label);
+  return canAccessTenantResource(
+    user,
+    {
+      isDemo: execRow.isDemo,
+      ownerId: execRow.ownerId ?? wfRow?.ownerId ?? null,
+      orgId: execRow.orgId ?? wfRow?.orgId ?? null,
+      triggeredBy: execRow.triggeredBy,
+    },
+    'read',
+  );
 }
 
 async function bootstrap() {
   const app = express();
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '2mb' }));
+  app.disable('x-powered-by');
+
+  const allowedOrigins = buildAllowedOriginSet(
+    process.env.ALLOWED_CORS_ORIGINS
+      ? process.env.ALLOWED_CORS_ORIGINS.split(',').map((s) => s.trim())
+      : undefined,
+  );
+
+  // Request correlation ID & secure HTTP headers (iframe-safe: no X-Frame-Options)
+  app.use((req: Request & { requestId?: string }, res: Response, next: NextFunction) => {
+    const incomingId = req.headers['x-request-id'];
+    const reqId =
+      typeof incomingId === 'string' && /^[A-Za-z0-9\-_.]{8,80}$/.test(incomingId.trim())
+        ? incomingId.trim()
+        : `req-${crypto.randomBytes(8).toString('hex')}`;
+    req.requestId = reqId;
+    res.setHeader('X-Request-Id', reqId);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    if (isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Strict CORS allowlist (never wildcard on authenticated routes)
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const forwardedHost =
+        typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host']
+          : undefined;
+      if (isOriginAllowed(origin, req.headers.host, forwardedHost, allowedOrigins, isProduction)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type, X-API-Key, X-Request-Id, Idempotency-Key',
+        );
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      } else if (req.method === 'OPTIONS') {
+        res.status(403).end();
+        return;
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Liveness & readiness probes (no sensitive config exposed)
+  app.get('/healthz', (_req, res) => {
+    res.json({ status: 'ok', service: 'proofflow' });
+  });
+  app.get('/readyz', async (_req, res) => {
+    const dbCheck = await checkDbReadiness();
+    if (!dbCheck.ok) {
+      res.status(503).json({ status: 'unavailable', database: 'down' });
+      return;
+    }
+    res.json({ status: 'ready', database: 'ok', latencyMs: dbCheck.latencyMs });
+  });
+
+  // Tightened JSON body limit (individual event payloads are further capped in api-routes)
+  app.use(express.json({ limit: '256kb' }));
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    const e = err as { type?: string; status?: number };
+    if (e?.type === 'entity.too.large' || e?.status === 413) {
+      res.status(413).json({ error: 'Request payload exceeds maximum allowed size.' });
+      return;
+    }
+    if (err instanceof SyntaxError && e?.status === 400) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    next(err);
+  });
 
   const server = http.createServer(app);
   const realtime = createRealtimeServer({
@@ -98,10 +195,28 @@ async function bootstrap() {
     console.log(`ProofFlow server listening on http://0.0.0.0:${PORT}`);
   });
 
+  let shuttingDown = false;
   const shutdown = () => {
-    realtime.close().finally(() => {
-      server.close(() => process.exit(0));
-    });
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+
+    realtime
+      .close()
+      .catch(() => {})
+      .finally(() => {
+        server.close(() => {
+          closePool()
+            .catch(() => {})
+            .finally(() => {
+              clearTimeout(forceTimer);
+              process.exit(0);
+            });
+        });
+      });
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);

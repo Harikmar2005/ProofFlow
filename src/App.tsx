@@ -189,12 +189,20 @@ export default function App() {
               msg.type === 'execution_completed' ||
               msg.type === 'execution_started' ||
               msg.type === 'execution_event' ||
+              msg.type === 'agent_handoff' ||
+              msg.type === 'execution_finalized' ||
+              msg.type === 'execution_failed' ||
               msg.type === 'execution_tampered_demo' ||
               msg.type === 'integrity_verified' ||
               msg.type === 'anomaly_updated' ||
               msg.type === 'workflow_created'
             ) {
               loadCoreDataRef.current();
+              if (msg.type === 'execution_failed' && msg.payload?.executionId) {
+                showToast(`Execution ${msg.payload.executionId} reported a failure or interruption.`);
+              } else if (msg.type === 'execution_finalized' && msg.payload?.executionId) {
+                showToast(`Execution ${msg.payload.executionId} finalized with Ed25519 signature.`);
+              }
             }
           } catch {
             // ignore malformed messages

@@ -16,6 +16,7 @@ const DEFAULT_MAX_PER_IP = 20;
 export interface WsAuthenticatedUser {
   userId: number;
   role: UserRole;
+  orgId?: string | null;
   uid?: string;
   email?: string;
   label: string;
@@ -24,6 +25,7 @@ export interface WsAuthenticatedUser {
 export interface BroadcastTarget {
   executionId?: string;
   ownerUserId?: number | null;
+  orgId?: string | null;
   isDemo?: boolean;
   adminOnly?: boolean;
 }
@@ -495,7 +497,7 @@ export function createRealtimeServer(options: RealtimeServerOptions) {
 
     const delivered = new Set<AuthedSocket>();
 
-    // Execution-scoped events: send ONLY to authorized subscribers or owner/admin.
+    // Execution-scoped events: send ONLY to authorized subscribers or owner/org/admin.
     if (target.executionId) {
       const subscribers = executionSubscribers.get(target.executionId);
       if (subscribers) {
@@ -504,7 +506,8 @@ export function createRealtimeServer(options: RealtimeServerOptions) {
           const isAuthorized =
             socket.pfUser.role === 'admin' ||
             Boolean(target.isDemo) ||
-            (target.ownerUserId != null && socket.pfUser.userId === target.ownerUserId);
+            (target.ownerUserId != null && socket.pfUser.userId === target.ownerUserId) ||
+            Boolean(target.orgId && socket.pfUser.orgId && socket.pfUser.orgId === target.orgId);
           if (isAuthorized) {
             safeSend(socket, message);
             delivered.add(socket);
@@ -523,6 +526,11 @@ export function createRealtimeServer(options: RealtimeServerOptions) {
       }
 
       if (target.ownerUserId != null && socket.pfUser.userId === target.ownerUserId) {
+        safeSend(socket, message);
+        continue;
+      }
+
+      if (target.orgId && socket.pfUser.orgId && socket.pfUser.orgId === target.orgId) {
         safeSend(socket, message);
         continue;
       }

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { apiKeys, users } from '../db/schema.ts';
+import { extractRequestContext, recordSecurityAudit, type SecurityAuditWriter } from '../server/audit-log.ts';
 
 export type UserRole = 'admin' | 'developer' | 'auditor';
 export type ApiKeyScope = 'read' | 'ingest' | 'admin';
@@ -33,12 +34,14 @@ export interface ResolvedActor {
   authType: 'user' | 'api_key';
   scope: ApiKeyScope;
   label: string;
+  orgId?: string | null;
   keyId?: string;
   uid?: string;
   email?: string;
 }
 
 export interface AuthRequest extends Request {
+  requestId?: string;
   user?: DecodedIdToken;
   userRecord?: {
     id: number;
@@ -46,6 +49,7 @@ export interface AuthRequest extends Request {
     email: string;
     displayName: string;
     role: string;
+    orgId?: string | null;
   };
   apiKeyRecord?: {
     keyId: string;
@@ -55,6 +59,33 @@ export interface AuthRequest extends Request {
   };
   actorLabel?: string;
   resolvedActor?: ResolvedActor;
+}
+
+/**
+ * Authoritative multi-tenant authorization check used by REST and WebSocket layers.
+ * Demo resources (isDemo === true) are readable by authenticated or guest preview callers;
+ * private resources strictly require admin role, owner match, or matching server-managed orgId.
+ */
+export function canAccessTenantResource(
+  actor: Pick<ResolvedActor, 'userId' | 'role' | 'orgId' | 'label'> | null,
+  resource: {
+    isDemo?: boolean;
+    ownerId?: number | null;
+    orgId?: string | null;
+    triggeredBy?: string | null;
+  },
+  mode: 'read' | 'write' = 'read',
+): boolean {
+  if (mode === 'read' && resource.isDemo) return true;
+  if (!actor) return false;
+  if (actor.role === 'admin') return true;
+  if (mode === 'write' && resource.isDemo) return true;
+  if (resource.ownerId != null && resource.ownerId === actor.userId) return true;
+  if (resource.orgId && actor.orgId && resource.orgId === actor.orgId) return true;
+  if (resource.ownerId == null && resource.triggeredBy && resource.triggeredBy === actor.label) {
+    return true;
+  }
+  return false;
 }
 
 export function normalizeRole(raw: string | null | undefined): UserRole {
@@ -148,6 +179,7 @@ export interface AuthDependencies {
     email: string;
     displayName: string;
     role: string;
+    orgId?: string | null;
   }>;
   lookupApiKey?: (keyHash: string) => Promise<{
     id: number;
@@ -156,6 +188,8 @@ export interface AuthDependencies {
     roleScope: string;
     name: string;
     isActive: boolean;
+    expiresAt?: Date | null;
+    revokedAt?: Date | null;
   } | null>;
   touchApiKey?: (id: number) => Promise<void>;
   lookupUserById?: (userId: number) => Promise<{
@@ -164,7 +198,9 @@ export interface AuthDependencies {
     email: string;
     displayName: string;
     role: string;
+    orgId?: string | null;
   } | null>;
+  auditWriter?: SecurityAuditWriter;
 }
 
 async function defaultLookupApiKey(keyHash: string) {
@@ -176,6 +212,8 @@ async function defaultLookupApiKey(keyHash: string) {
       roleScope: apiKeys.roleScope,
       name: apiKeys.name,
       isActive: apiKeys.isActive,
+      expiresAt: apiKeys.expiresAt,
+      revokedAt: apiKeys.revokedAt,
     })
     .from(apiKeys)
     .where(and(eq(apiKeys.keyHash, keyHash), eq(apiKeys.isActive, true)));
@@ -194,6 +232,7 @@ async function defaultLookupUserById(userId: number) {
       email: users.email,
       displayName: users.displayName,
       role: users.role,
+      orgId: users.orgId,
     })
     .from(users)
     .where(eq(users.id, userId));
@@ -250,6 +289,7 @@ export function createAuthHandlers(deps: AuthDependencies = {}) {
   const lookupApiKey = deps.lookupApiKey ?? defaultLookupApiKey;
   const touchApiKey = deps.touchApiKey ?? defaultTouchApiKey;
   const lookupUserById = deps.lookupUserById ?? defaultLookupUserById;
+  const auditWriter = deps.auditWriter;
 
   const optionalAuth = async (
     req: AuthRequest,
@@ -295,6 +335,18 @@ export function createAuthHandlers(deps: AuthDependencies = {}) {
       next();
     } catch (error) {
       safeAuthLog('Error verifying Firebase ID token', error);
+      const ctx = extractRequestContext(req);
+      void recordSecurityAudit(
+        {
+          action: 'auth.failure',
+          severity: 'warning',
+          outcome: 'denied',
+          ...ctx,
+          reason: 'Invalid or expired bearer token.',
+          metadata: { method: req.method, path: req.path },
+        },
+        auditWriter,
+      );
       res.status(401).json({ error: 'Unauthorized: Invalid or expired session token.' });
     }
   };
@@ -309,9 +361,40 @@ export function createAuthHandlers(deps: AuthDependencies = {}) {
       try {
         const digest = hashApiKey(apiKeyHeader.trim());
         const keyRow = await lookupApiKey(digest);
+        const ctx = extractRequestContext(req);
 
-        if (!keyRow || !keyRow.isActive) {
+        if (!keyRow || !keyRow.isActive || keyRow.revokedAt) {
+          void recordSecurityAudit(
+            {
+              action: 'auth.api_key_invalid',
+              severity: 'warning',
+              outcome: 'denied',
+              ...ctx,
+              actorKeyId: keyRow?.keyId ?? null,
+              reason: keyRow?.revokedAt ? 'API key revoked.' : 'Invalid or inactive API key.',
+              metadata: { method: req.method, path: req.path },
+            },
+            auditWriter,
+          );
           res.status(401).json({ error: 'Unauthorized: Invalid or revoked API key.' });
+          return;
+        }
+
+        if (keyRow.expiresAt && new Date(keyRow.expiresAt).getTime() <= Date.now()) {
+          void recordSecurityAudit(
+            {
+              action: 'auth.api_key_expired',
+              severity: 'warning',
+              outcome: 'denied',
+              ...ctx,
+              actorUserId: keyRow.userId,
+              actorKeyId: keyRow.keyId,
+              reason: 'API key expired.',
+              metadata: { method: req.method, path: req.path },
+            },
+            auditWriter,
+          );
+          res.status(401).json({ error: 'Unauthorized: API key has expired.' });
           return;
         }
 
@@ -344,7 +427,7 @@ export function createAuthHandlers(deps: AuthDependencies = {}) {
 
   /**
    * Resolves the authenticated principal (Firebase user or API key owner) with
-   * authoritative server-side role and scope information.
+   * authoritative server-side role, scope, and orgId information.
    */
   const resolveActor = async (req: AuthRequest): Promise<ResolvedActor | null> => {
     if (req.resolvedActor) return req.resolvedActor;
@@ -360,6 +443,7 @@ export function createAuthHandlers(deps: AuthDependencies = {}) {
         authType: 'api_key',
         scope: keyScope,
         label: req.actorLabel ?? `api-key:${req.apiKeyRecord.name}`,
+        orgId: owner?.orgId ?? null,
         keyId: req.apiKeyRecord.keyId,
         uid: owner?.uid,
         email: owner?.email,
@@ -378,6 +462,7 @@ export function createAuthHandlers(deps: AuthDependencies = {}) {
         authType: 'user',
         scope: ROLE_TO_MAX_SCOPE[role],
         label: req.actorLabel ?? userRow.email,
+        orgId: userRow.orgId ?? null,
         uid: userRow.uid,
         email: userRow.email,
       };

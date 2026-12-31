@@ -98,6 +98,10 @@ function ProofFlowTraceNode({ data, selected }: NodeProps<Node<FlowNodeData>>) {
           <span className="text-[#DC2626] font-semibold whitespace-nowrap">Modified</span>
         ) : isBroken ? (
           <span className="text-[#B45309] font-semibold whitespace-nowrap">Chain break</span>
+        ) : event.status === 'failed' ? (
+          <span className="text-[#DC2626] font-semibold whitespace-nowrap">Failed</span>
+        ) : event.eventType === 'agent_handoff' ? (
+          <span className="text-[#4338CA] font-medium whitespace-nowrap">Handoff</span>
         ) : (
           <span className="text-[#15803D] font-medium whitespace-nowrap">Hashed</span>
         )}
@@ -284,6 +288,14 @@ export function ExecutionInspectorView({
             <div className="text-[#64748B]">Agents / Tools</div>
             <div className="mt-1 font-mono tabular-nums text-[#172033]">
               {activeExec.agentCount} agents · {activeExec.toolCount} tool calls
+            </div>
+            <div className="mt-1 flex items-center gap-2 text-[11px] font-mono text-[#64748B]">
+              <span>
+                {activeExec.isDemo ? 'Mock / Demo' : 'Live Run'}
+              </span>
+              {activeExec.finalizedAt && (
+                <span className="text-[#0F766E] font-medium">· Signed</span>
+              )}
             </div>
           </div>
         </div>
@@ -482,6 +494,8 @@ export function ExecutionInspectorView({
             const ev = node.data.event;
             const isSelected = selectedEvent?.eventId === ev.eventId;
             const isTampered = node.data.integrityFlag === 'tampered';
+            const isFailed = ev.status === 'failed' || ev.eventType === 'error';
+            const isHandoff = ev.eventType === 'agent_handoff';
             return (
               <button
                 key={ev.eventId}
@@ -491,11 +505,13 @@ export function ExecutionInspectorView({
                   setSelectedFlag(node.data.integrityFlag);
                 }}
                 className={`min-w-[170px] rounded-xl border px-3 py-2.5 text-left transition-colors shrink-0 ${
-                  isTampered
+                  isTampered || isFailed
                     ? 'bg-red-50 border-red-300'
                     : isSelected
                       ? 'bg-teal-50 border-[#0D9488]'
-                      : 'bg-[#F8FAFC] border-[#E5EAF1] hover:border-[#CBD5E1] hover:bg-white'
+                      : isHandoff
+                        ? 'bg-indigo-50/60 border-indigo-200 hover:border-indigo-300'
+                        : 'bg-[#F8FAFC] border-[#E5EAF1] hover:border-[#CBD5E1] hover:bg-white'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#64748B]">
@@ -504,6 +520,7 @@ export function ExecutionInspectorView({
                 </div>
                 <div className="mt-1 text-xs font-semibold text-[#172033] truncate">{ev.label}</div>
                 <div className="mt-0.5 text-[10px] font-mono text-[#94A3B8] truncate">
+                  {isFailed ? 'FAILED · ' : isHandoff ? 'HANDOFF · ' : ''}
                   {formatShortHash(ev.eventHash, 6, 4)}
                 </div>
               </button>

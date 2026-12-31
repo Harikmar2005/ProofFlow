@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/security-phase2a.test.ts tests/crypto-phase2b.test.ts",
+    "test": "tsx --test tests/security-phase2a.test.ts tests/crypto-phase2b.test.ts tests/engine-phase3.test.ts tests/hardening-phase4.test.ts",
     "test:python": "python3 -m unittest tests/test_python_crypto.py"
   },
   "dependencies": {

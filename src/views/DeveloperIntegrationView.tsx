@@ -57,15 +57,20 @@ const EVENT_SCHEMA = `{
 }`;
 
 const ENDPOINTS = [
+  { method: 'GET', path: '/api/v1/providers', desc: 'List available LLM providers (Gemini, deterministic mock) & agent roster' },
+  { method: 'POST', path: '/api/v1/workflows/run', desc: 'Execute the 5-agent verifiable workflow (real Gemini or labelled mock)' },
   { method: 'POST', path: '/api/v1/workflows', desc: 'Register a new AI workflow definition' },
   { method: 'GET', path: '/api/v1/workflows', desc: 'List workflows with execution counts and status' },
-  { method: 'GET', path: '/api/v1/workflows/:id', desc: 'Retrieve workflow details and execution history' },
   { method: 'POST', path: '/api/v1/executions', desc: 'Start a new tracked execution (API key or Bearer auth)' },
   { method: 'GET', path: '/api/v1/executions/:id', desc: 'Fetch execution summary and verification history' },
-  { method: 'POST', path: '/api/v1/events', desc: 'Ingest a hash-chained event record (API key or Bearer auth)' },
+  { method: 'POST', path: '/api/v1/events', desc: 'Ingest a redacted, pf-ev-v2 hash-chained event record' },
   { method: 'GET', path: '/api/v1/executions/:id/events', desc: 'Fetch ordered events for an execution' },
   { method: 'GET', path: '/api/v1/executions/:id/graph', desc: 'Build provenance DAG nodes and edges' },
-  { method: 'POST', path: '/api/v1/executions/:id/verify', desc: 'Recalculate SHA-256 chain and detect tampering' },
+  { method: 'POST', path: '/api/v1/executions/:id/verify', desc: 'Run 12-check SHA-256 chain verification' },
+  { method: 'POST', path: '/api/v1/executions/:id/finalize', desc: 'Compute Merkle root, sign Ed25519 commitment, and lock run' },
+  { method: 'GET', path: '/api/v1/executions/:id/proof-bundle', desc: 'Download self-contained pf-bundle-v1 proof bundle' },
+  { method: 'POST', path: '/api/v1/executions/:id/tamper-bundle-demo', desc: 'Run non-destructive 8-attack tamper suite on bundle copies' },
+  { method: 'GET', path: '/.well-known/proofflow-keys.json', desc: 'Discover public Ed25519 signing keys (read-only)' },
   { method: 'GET', path: '/api/v1/anomalies', desc: 'List explainable rule-based anomaly alerts' },
   { method: 'GET', path: '/api/v1/agents', desc: 'Retrieve agent statistics and handoff dependencies' },
 ];
