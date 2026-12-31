@@ -1,0 +1,94 @@
+{
+  "description": "Shared RFC 8785 (JCS) canonical JSON and SHA-256 test vectors for TypeScript and Python parity.",
+  "canonical_vectors": [
+    {
+      "name": "empty_object",
+      "input": {},
+      "expected_canonical": "{}",
+      "expected_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "empty_array",
+      "input": [],
+      "expected_canonical": "[]",
+      "expected_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "name": "null_value",
+      "input": null,
+      "expected_canonical": "null",
+      "expected_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+    },
+    {
+      "name": "mixed_case_keys",
+      "input": { "b": 1, "B": 2, "a": 3, "A": 4, "_": 5, "0": 6 },
+      "expected_canonical": "{\"0\":6,\"A\":4,\"B\":2,\"_\":5,\"a\":3,\"b\":1}",
+      "expected_sha256": "635be047c11a6be3ec03039d9e9247b2c386bdb58b3477acb71cc72eed7a0103"
+    },
+    {
+      "name": "non_ascii_bmp_and_astral_keys",
+      "input": { "z": 1, "é": 2, "Ω": 3, "😀": 4, "\ue000": 5 },
+      "expected_canonical": "{\"z\":1,\"é\":2,\"Ω\":3,\"😀\":4,\"\ue000\":5}",
+      "expected_sha256": "51e8375d15289ac119892dc020d3469384ad930f31efab0688d983f1e004bf7e"
+    },
+    {
+      "name": "nested_objects_and_arrays",
+      "input": {
+        "z": [true, false, null, { "d": "café", "a": "" }],
+        "a": { "nested": { "k2": 2, "k1": [] } }
+      },
+      "expected_canonical": "{\"a\":{\"nested\":{\"k1\":[],\"k2\":2}},\"z\":[true,false,null,{\"a\":\"\",\"d\":\"café\"}]}",
+      "expected_sha256": "edac3c884aa8f96c34af153b940886c373b053b9726eeafc081f26ed8aaa2958"
+    },
+    {
+      "name": "numeric_formatting_rfc8785",
+      "input": {
+        "int_zero": 0,
+        "float_zero": 0.0,
+        "whole_float": 1.0,
+        "negative_float": -42.5,
+        "small_sci": 1e-7,
+        "small_fixed": 1e-6,
+        "large_fixed": 1e20,
+        "large_sci": 1e21,
+        "pi": 3.141592653589793
+      },
+      "expected_canonical": "{\"float_zero\":0,\"int_zero\":0,\"large_fixed\":100000000000000000000,\"large_sci\":1e+21,\"negative_float\":-42.5,\"pi\":3.141592653589793,\"small_fixed\":0.000001,\"small_sci\":1e-7,\"whole_float\":1}",
+      "expected_sha256": "d3c19cee6eb812667afdc82d0060cdc8cdf5ccfe58c995aa8e2ad79e011041bf"
+    },
+    {
+      "name": "string_escapes",
+      "input": { "esc": "line1\nline2\t\"quoted\"\\slash\b\f\r\u0000\u001f" },
+      "expected_canonical": "{\"esc\":\"line1\\nline2\\t\\\"quoted\\\"\\\\slash\\b\\f\\r\\u0000\\u001f\"}",
+      "expected_sha256": "3dd0c7fb4955188ff344ac4fb62b830f5407167919ccb7789ce82747a0cc5ef0"
+    }
+  ],
+  "invalid_values": [
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "undefined"
+  ],
+  "event_v2_vector": {
+    "event": {
+      "hash_version": "pf-ev-v2",
+      "schema_version": 2,
+      "event_id": "evt-vec-001",
+      "execution_id": "exec-vec-001",
+      "sequence_index": 0,
+      "parent_event_id": null,
+      "agent_id": "agt-planner-01",
+      "agent_name": "Planner",
+      "event_type": "agent_start",
+      "label": "Plan Query",
+      "input_payload": { "prompt": "café Ω", "B": 1, "a": 1.0 },
+      "output_payload": { "steps": ["search", "verify"], "empty": {} },
+      "metadata": { "temperature": 0.0, "tags": [] },
+      "status": "success",
+      "duration_ms": 142,
+      "timestamp": "2026-12-31T08:00:00.000Z",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "expected_sha256": "555ec26f06c192ef4e280265ebab7410bc7db5032e5639544ae8090e1c99de0a"
+  }
+}

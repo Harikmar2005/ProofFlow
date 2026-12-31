@@ -10,7 +10,19 @@ export type NavSection =
   | 'settings';
 
 export type ExecutionStatus = 'running' | 'success' | 'failed';
-export type IntegrityStatus = 'verified' | 'tampered' | 'unverified';
+export type VerificationStatus =
+  | 'verified'
+  | 'tampered'
+  | 'invalid'
+  | 'empty'
+  | 'unsupported_version';
+export type IntegrityStatus =
+  | 'verified'
+  | 'tampered'
+  | 'unverified'
+  | 'invalid'
+  | 'empty'
+  | 'unsupported_version';
 export type AnomalySeverity = 'critical' | 'high' | 'medium' | 'low' | 'informational';
 export type AnomalyStatus = 'open' | 'investigating' | 'acknowledged';
 
@@ -50,6 +62,13 @@ export interface ExecutionSummary {
   agentCount: number;
   toolCount: number;
   agents: string[];
+  commitmentVersion?: string | null;
+  merkleRoot?: string | null;
+  finalEventHash?: string | null;
+  commitmentSignature?: string | null;
+  signingKeyId?: string | null;
+  committedAt?: string | null;
+  finalizedAt?: string | null;
 }
 
 export interface ExecutionEventDTO {
@@ -71,6 +90,7 @@ export interface ExecutionEventDTO {
   eventTimestamp: string;
   prevHash: string;
   eventHash: string;
+  hashVersion?: string;
   isTamperedDemo: boolean;
   hasBackup: boolean;
 }
@@ -102,6 +122,7 @@ export interface IntegrityEventDetail {
   eventId: string;
   sequenceIndex: number;
   label: string;
+  hashVersion?: string;
   storedPrevHash: string;
   expectedPrevHash: string;
   storedHash: string;
@@ -109,13 +130,18 @@ export interface IntegrityEventDetail {
   prevLinkValid: boolean;
   digestValid: boolean;
   parentValid: boolean;
+  sequenceValid?: boolean;
+  uniqueEventId?: boolean;
+  executionIdValid?: boolean;
+  hashFormatValid?: boolean;
+  timestampValid?: boolean;
   issue: string | null;
 }
 
 export interface IntegrityCheckDTO {
   checkId: string;
   executionId: string;
-  status: 'verified' | 'tampered';
+  status: VerificationStatus;
   totalEventsChecked: number;
   validEventsCount: number;
   firstBrokenEventId: string | null;
@@ -124,6 +150,7 @@ export interface IntegrityCheckDTO {
   summary: string;
   checkedBy: string;
   checkedAt: string;
+  hashVersionsSeen?: string[];
 }
 
 export interface AgentStatsDTO {

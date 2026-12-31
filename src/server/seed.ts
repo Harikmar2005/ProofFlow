@@ -9,7 +9,7 @@ import {
   toolInvocations,
   workflows,
 } from '../db/schema.ts';
-import { computeEventHash, GENESIS_PREV_HASH, verifyExecutionChain } from './crypto.ts';
+import { computeEventHash, GENESIS_PREV_HASH, HASH_VERSION_V2, verifyExecutionChain } from './crypto.ts';
 import { evaluateExecutionAnomalies } from './anomaly-detector.ts';
 
 interface SeedStep {
@@ -243,10 +243,12 @@ async function insertChainedExecution(params: {
 
   const eventIds: string[] = [];
   const storedEvents: Array<{
+    hashVersion?: string;
     eventId: string;
     executionRef: string;
     sequenceIndex: number;
     parentEventId: string | null;
+    agentId?: string | null;
     agentName: string;
     eventType: string;
     label: string;
@@ -254,6 +256,7 @@ async function insertChainedExecution(params: {
     outputPayload: Record<string, unknown>;
     metadata: Record<string, unknown>;
     status: string;
+    durationMs?: number;
     eventTimestamp: string;
     prevHash: string;
     eventHash: string;
@@ -271,10 +274,12 @@ async function insertChainedExecution(params: {
     const eventTimestamp = new Date(runningTime).toISOString();
 
     const eventHash = computeEventHash({
+      hashVersion: HASH_VERSION_V2,
       eventId,
       executionRef: params.executionId,
       sequenceIndex: i,
       parentEventId,
+      agentId: step.agentId ?? null,
       agentName: step.agentName,
       eventType: step.eventType,
       label: step.label,
@@ -282,6 +287,7 @@ async function insertChainedExecution(params: {
       outputPayload: step.output,
       metadata: step.metadata,
       status: step.status,
+      durationMs: step.durationMs,
       eventTimestamp,
       prevHash,
     });
@@ -312,6 +318,7 @@ async function insertChainedExecution(params: {
       eventTimestamp,
       prevHash,
       eventHash,
+      hashVersion: HASH_VERSION_V2,
       originalBackup: isTampered
         ? {
             outputPayload: step.output,
@@ -338,10 +345,12 @@ async function insertChainedExecution(params: {
     }
 
     storedEvents.push({
+      hashVersion: HASH_VERSION_V2,
       eventId,
       executionRef: params.executionId,
       sequenceIndex: i,
       parentEventId,
+      agentId: step.agentId ?? null,
       agentName: step.agentName,
       eventType: step.eventType,
       label: step.label,
@@ -349,6 +358,7 @@ async function insertChainedExecution(params: {
       outputPayload: tamperedOutput,
       metadata: step.metadata,
       status: step.status,
+      durationMs: step.durationMs,
       eventTimestamp,
       prevHash,
       eventHash,

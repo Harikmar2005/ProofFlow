@@ -10,10 +10,12 @@ import {
   toolInvocations,
   workflows,
 } from '../db/schema.ts';
-import { computeEventHash, GENESIS_PREV_HASH, verifyExecutionChain } from './crypto.ts';
+import { computeEventHash, GENESIS_PREV_HASH, HASH_VERSION_V2, verifyExecutionChain } from './crypto.ts';
 import { evaluateExecutionAnomalies } from './anomaly-detector.ts';
 
-export type WsBroadcaster = (eventType: string, payload: unknown) => void;
+import type { WsBroadcaster } from './realtime.ts';
+
+export type { WsBroadcaster };
 
 export interface DemoRunOptions {
   prompt: string;
@@ -68,13 +70,17 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
     })
     .returning();
 
-  options.broadcast('execution_started', {
-    executionId,
-    workflowId: wf.workflowId,
-    workflowName: wf.name,
-    prompt,
-    startedAt: startedAt.toISOString(),
-  });
+  options.broadcast(
+    'execution_started',
+    {
+      executionId,
+      workflowId: wf.workflowId,
+      workflowName: wf.name,
+      prompt,
+      startedAt: startedAt.toISOString(),
+    },
+    { executionId, ownerUserId: wf.ownerId ?? null, isDemo: true },
+  );
 
   const shortPrompt = prompt.length > 90 ? `${prompt.slice(0, 87)}...` : prompt;
 
@@ -216,10 +222,12 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
 
   const eventIds: string[] = [];
   const storedEvents: Array<{
+    hashVersion?: string;
     eventId: string;
     executionRef: string;
     sequenceIndex: number;
     parentEventId: string | null;
+    agentId?: string | null;
     agentName: string;
     eventType: string;
     label: string;
@@ -227,6 +235,7 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
     outputPayload: Record<string, unknown>;
     metadata: Record<string, unknown>;
     status: string;
+    durationMs?: number;
     eventTimestamp: string;
     prevHash: string;
     eventHash: string;
@@ -246,10 +255,12 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
     const eventTimestamp = new Date(runningMs).toISOString();
 
     const eventHash = computeEventHash({
+      hashVersion: HASH_VERSION_V2,
       eventId,
       executionRef: executionId,
       sequenceIndex: i,
       parentEventId,
+      agentId: step.agentId ?? null,
       agentName: step.agentName,
       eventType: step.eventType,
       label: step.label,
@@ -257,6 +268,7 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
       outputPayload: step.output,
       metadata: step.metadata,
       status: 'success',
+      durationMs: step.durationMs,
       eventTimestamp,
       prevHash,
     });
@@ -287,6 +299,7 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
       eventTimestamp,
       prevHash,
       eventHash,
+      hashVersion: HASH_VERSION_V2,
       originalBackup: isTampered
         ? {
             outputPayload: step.output,
@@ -313,10 +326,12 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
     }
 
     storedEvents.push({
+      hashVersion: HASH_VERSION_V2,
       eventId,
       executionRef: executionId,
       sequenceIndex: i,
       parentEventId,
+      agentId: step.agentId ?? null,
       agentName: step.agentName,
       eventType: step.eventType,
       label: step.label,
@@ -324,18 +339,23 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
       outputPayload: finalOutputPayload,
       metadata: step.metadata,
       status: 'success',
+      durationMs: step.durationMs,
       eventTimestamp,
       prevHash,
       eventHash,
     });
 
-    options.broadcast('execution_event', {
-      executionId,
-      eventId,
-      sequenceIndex: i,
-      label: step.label,
-      eventHash,
-    });
+    options.broadcast(
+      'execution_event',
+      {
+        executionId,
+        eventId,
+        sequenceIndex: i,
+        label: step.label,
+        eventHash,
+      },
+      { executionId, ownerUserId: wf.ownerId ?? null, isDemo: true },
+    );
 
     prevHash = eventHash;
   }
@@ -394,13 +414,17 @@ export async function runLiveResearchDemo(options: DemoRunOptions) {
     });
   }
 
-  options.broadcast('execution_completed', {
-    executionId,
-    status: 'success',
-    integrityStatus: verification.status,
-    totalEvents: steps.length,
-    anomaliesDetected: detected.length,
-  });
+  options.broadcast(
+    'execution_completed',
+    {
+      executionId,
+      status: 'success',
+      integrityStatus: verification.status,
+      totalEvents: steps.length,
+      anomaliesDetected: detected.length,
+    },
+    { executionId, ownerUserId: wf.ownerId ?? null, isDemo: true },
+  );
 
   return {
     executionId,

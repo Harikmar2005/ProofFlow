@@ -15,17 +15,39 @@ import {
   workflows,
 } from '../db/schema.ts';
 import {
+  canMintApiKeyScope,
+  createAuthHandlers,
   getOrCreateUserFromToken,
   hashApiKey,
-  optionalAuth,
-  requireAuth,
-  requireAuthOrApiKey,
+  isTamperDemoEnabled,
+  requireAuth as defaultRequireAuth,
+  requireAuthOrApiKey as defaultRequireAuthOrApiKey,
+  requireScope as defaultRequireScope,
+  resolveActor as defaultResolveActor,
+  type AuthDependencies,
   type AuthRequest,
 } from '../middleware/auth.ts';
-import { computeEventHash, GENESIS_PREV_HASH, verifyExecutionChain } from './crypto.ts';
+import {
+  computeEventHash,
+  GENESIS_PREV_HASH,
+  HASH_VERSION_V1,
+  HASH_VERSION_V2,
+  verifyExecutionChain,
+  type StoredChainEvent,
+} from './crypto.ts';
+import { computeMerkleRoot } from './merkle.ts';
+import {
+  buildExecutionCommitment,
+  COMMITMENT_VERSION_V1,
+  getSigningKeyRegistry,
+  type ExecutionCommitmentPayload,
+  type SigningKeyRegistry,
+} from './signing.ts';
+import { buildProofBundle } from './proof-bundle.ts';
 import { evaluateExecutionAnomalies } from './anomaly-detector.ts';
-import { runLiveResearchDemo, type WsBroadcaster } from './demo-runner.ts';
+import { runLiveResearchDemo } from './demo-runner.ts';
 import { ensureDemoDataSeeded } from './seed.ts';
+import { WS_SUBPROTOCOL, type WsAuthenticatedUser, type WsBroadcaster } from './realtime.ts';
 import type {
   AgentDependencyEdgeDTO,
   AgentStatsDTO,
@@ -40,7 +62,10 @@ import type {
 } from '../shared/types.ts';
 
 function safeDbError(res: Response, err: unknown, fallback: string) {
-  console.error(fallback, err);
+  const errObj = err as { code?: unknown; name?: unknown } | null;
+  const safeCode = typeof errObj?.code === 'string' ? errObj.code : undefined;
+  const safeName = typeof errObj?.name === 'string' ? errObj.name : 'Error';
+  console.error(fallback, safeCode ? `${safeName} (${safeCode})` : safeName);
   res.status(500).json({ error: fallback });
 }
 
@@ -68,6 +93,7 @@ const createExecutionSchema = z.object({
 const createEventSchema = z.object({
   executionId: z.string().trim().min(2).max(100),
   parentEventId: z.string().trim().nullable().optional().default(null),
+  agentId: z.string().trim().max(120).nullable().optional().default(null),
   agentName: z.string().trim().min(1).max(120),
   eventType: z.enum([
     'user_request',
@@ -139,26 +165,77 @@ const updateSettingsSchema = z.object({
     .optional(),
 });
 
-export function createApiRouter(broadcast: WsBroadcaster): Router {
+export interface ApiRouterOptions {
+  issueWsTicket?: (user: WsAuthenticatedUser) => { ticket: string; expiresInMs: number };
+  authDeps?: AuthDependencies;
+  signingRegistry?: SigningKeyRegistry;
+  skipSeed?: boolean;
+}
+
+export function createApiRouter(broadcast: WsBroadcaster, options: ApiRouterOptions = {}): Router {
   const router = Router();
+  const authHandlers = options.authDeps ? createAuthHandlers(options.authDeps) : null;
+  const requireAuth = authHandlers?.requireAuth ?? defaultRequireAuth;
+  const requireAuthOrApiKey = authHandlers?.requireAuthOrApiKey ?? defaultRequireAuthOrApiKey;
+  const requireScope = authHandlers?.requireScope ?? defaultRequireScope;
+  const requireRole = authHandlers?.requireRole ?? ((roles: readonly ('admin' | 'developer' | 'auditor')[]) => requireScope(['read'], { allowedRoles: roles, requireUserSession: true }));
+  const resolveActor = authHandlers?.resolveActor ?? defaultResolveActor;
+  const signingRegistry = options.signingRegistry ?? getSigningKeyRegistry();
 
   // Lazily ensure demonstration dataset exists on first API request (never crashes startup)
   let seedPromise: Promise<void> | null = null;
-  router.use(async (_req, _res, next) => {
-    try {
-      if (!seedPromise) {
-        seedPromise = ensureDemoDataSeeded().catch((err) => {
-          seedPromise = null;
-          throw err;
-        });
+  if (!options.skipSeed) {
+    router.use(async (_req, _res, next) => {
+      try {
+        if (!seedPromise) {
+          seedPromise = ensureDemoDataSeeded().catch((err) => {
+            seedPromise = null;
+            throw err;
+          });
+        }
+        await seedPromise;
+        next();
+      } catch (err) {
+        const safeName = err instanceof Error ? err.name : 'Error';
+        console.error('Database initialization error:', safeName);
+        next();
       }
-      await seedPromise;
-      next();
-    } catch (err) {
-      console.error('Database initialization error:', err);
-      next();
-    }
-  });
+    });
+  }
+
+  // SHORT-LIVED SINGLE-USE WEBSOCKET TICKET (avoids putting secrets/API keys in WS URLs)
+  router.post(
+    '/ws-ticket',
+    requireAuthOrApiKey,
+    requireScope(['read', 'ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+      if (!options.issueWsTicket) {
+        res.status(503).json({ error: 'Real-time stream tickets are not available.' });
+        return;
+      }
+      try {
+        const actor = await resolveActor(req);
+        if (!actor) {
+          res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+          return;
+        }
+        const issued = options.issueWsTicket({
+          userId: actor.userId,
+          role: actor.role,
+          uid: actor.uid,
+          email: actor.email,
+          label: actor.label,
+        });
+        res.json({
+          ticket: issued.ticket,
+          expiresInMs: issued.expiresInMs,
+          subprotocol: WS_SUBPROTOCOL,
+        });
+      } catch (err) {
+        safeDbError(res, err, 'Failed to issue WebSocket connection ticket.');
+      }
+    },
+  );
 
   // Helper to hydrate ExecutionSummary records
   async function loadExecutionSummaries(filterWorkflowDbId?: number): Promise<ExecutionSummary[]> {
@@ -219,13 +296,52 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         agentCount: agentsList.length,
         toolCount: toolCounts.get(row.id) ?? 0,
         agents: agentsList,
+        commitmentVersion: row.commitmentVersion ?? null,
+        merkleRoot: row.merkleRoot ?? null,
+        finalEventHash: row.finalEventHash ?? null,
+        commitmentSignature: row.commitmentSignature ?? null,
+        signingKeyId: row.signingKeyId ?? null,
+        committedAt: row.committedAt ? row.committedAt.toISOString() : null,
+        finalizedAt: row.finalizedAt ? row.finalizedAt.toISOString() : null,
       };
     });
+  }
+
+  function toStoredChainEvents(executionRef: string, rows: Array<typeof executionEvents.$inferSelect>): StoredChainEvent[] {
+    return rows.map((ev) => ({
+      hashVersion: ev.hashVersion ?? HASH_VERSION_V1,
+      eventId: ev.eventId,
+      executionRef,
+      sequenceIndex: ev.sequenceIndex,
+      parentEventId: ev.parentEventId,
+      agentId: ev.agentId ?? null,
+      agentName: ev.agentName,
+      eventType: ev.eventType,
+      label: ev.label,
+      inputPayload: ev.inputPayload,
+      outputPayload: ev.outputPayload,
+      metadata: ev.metadata,
+      status: ev.status,
+      durationMs: ev.durationMs,
+      eventTimestamp: ev.eventTimestamp,
+      prevHash: ev.prevHash,
+      eventHash: ev.eventHash,
+    }));
   }
 
   // Health
   router.get('/health', (_req, res) => {
     res.json({ status: 'ok', service: 'proofflow-api', version: 'v1' });
+  });
+
+  // Public signing key metadata (public keys only)
+  router.get('/keys', (_req, res) => {
+    res.json({
+      issuer: 'proofflow',
+      algorithm: 'Ed25519',
+      signingConfigured: Boolean(signingRegistry.activeSigner),
+      keys: signingRegistry.getPublicKeys(),
+    });
   });
 
   // OVERVIEW
@@ -615,56 +731,66 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     }
   });
 
-  router.post('/workflows', optionalAuth, async (req: AuthRequest, res) => {
-    const parsed = createWorkflowSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid workflow input.', issues: parsed.error.issues });
-      return;
-    }
-
-    try {
-      let ownerId: number | null = null;
-      if (req.user) {
-        const userRow = await getOrCreateUserFromToken(req.user);
-        ownerId = userRow.id;
+  router.post(
+    '/workflows',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+      const parsed = createWorkflowSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid workflow input.', issues: parsed.error.issues });
+        return;
       }
-      const slug = parsed.data.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-        .slice(0, 28);
-      const workflowId = `wf-${slug || 'custom'}-${crypto.randomBytes(2).toString('hex')}`;
 
-      const [created] = await db
-        .insert(workflows)
-        .values({
-          workflowId,
-          name: parsed.data.name,
-          description: parsed.data.description,
-          status: parsed.data.status,
-          tags: parsed.data.tags,
-          ownerId,
-          isDemo: false,
-        })
-        .returning();
+      try {
+        const actor = await resolveActor(req);
+        if (!actor) {
+          res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+          return;
+        }
+        const ownerId = actor.userId;
+        const slug = parsed.data.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 28);
+        const workflowId = `wf-${slug || 'custom'}-${crypto.randomBytes(2).toString('hex')}`;
 
-      broadcast('workflow_created', { workflowId: created.workflowId, name: created.name });
-      res.status(201).json({
-        workflow: {
-          ...created,
-          createdAt: created.createdAt.toISOString(),
-          updatedAt: created.updatedAt.toISOString(),
-          executionCount: 0,
-          successCount: 0,
-          failedCount: 0,
-          lastExecutionAt: null,
-          lastExecutionId: null,
-        },
-      });
-    } catch (err) {
-      safeDbError(res, err, 'Failed to create workflow.');
-    }
-  });
+        const [created] = await db
+          .insert(workflows)
+          .values({
+            workflowId,
+            name: parsed.data.name,
+            description: parsed.data.description,
+            status: parsed.data.status,
+            tags: parsed.data.tags,
+            ownerId,
+            isDemo: false,
+          })
+          .returning();
+
+        broadcast(
+          'workflow_created',
+          { workflowId: created.workflowId, name: created.name },
+          { ownerUserId: created.ownerId, isDemo: false },
+        );
+        res.status(201).json({
+          workflow: {
+            ...created,
+            createdAt: created.createdAt.toISOString(),
+            updatedAt: created.updatedAt.toISOString(),
+            executionCount: 0,
+            successCount: 0,
+            failedCount: 0,
+            lastExecutionAt: null,
+            lastExecutionId: null,
+          },
+        });
+      } catch (err) {
+        safeDbError(res, err, 'Failed to create workflow.');
+      }
+    },
+  );
 
   router.get('/workflows/:id', async (req, res) => {
     try {
@@ -703,49 +829,69 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     }
   });
 
-  router.post('/executions', requireAuthOrApiKey, async (req: AuthRequest, res) => {
-    const parsed = createExecutionSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid execution request.', issues: parsed.error.issues });
-      return;
-    }
-
-    try {
-      const [wf] = await db
-        .select()
-        .from(workflows)
-        .where(eq(workflows.workflowId, parsed.data.workflowId));
-      if (!wf) {
-        res.status(404).json({ error: 'Workflow not found.' });
+  router.post(
+    '/executions',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+      const parsed = createExecutionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid execution request.', issues: parsed.error.issues });
         return;
       }
-      const executionId = `exec-${crypto.randomBytes(4).toString('hex')}`;
-      const [created] = await db
-        .insert(executions)
-        .values({
-          executionId,
-          workflowId: wf.id,
-          prompt: parsed.data.prompt,
-          status: 'running',
-          integrityStatus: 'unverified',
-          isDemo: false,
-          triggeredBy: req.actorLabel ?? 'sdk-client',
-        })
-        .returning();
 
-      broadcast('execution_started', { executionId: created.executionId, workflowId: wf.workflowId });
-      res.status(201).json({
-        execution: {
-          executionId: created.executionId,
-          workflowId: wf.workflowId,
-          status: created.status,
-          startedAt: created.startedAt.toISOString(),
-        },
-      });
-    } catch (err) {
-      safeDbError(res, err, 'Failed to create execution.');
-    }
-  });
+      try {
+        const actor = await resolveActor(req);
+        if (!actor) {
+          res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+          return;
+        }
+        const [wf] = await db
+          .select()
+          .from(workflows)
+          .where(eq(workflows.workflowId, parsed.data.workflowId));
+        if (!wf) {
+          res.status(404).json({ error: 'Workflow not found.' });
+          return;
+        }
+        if (actor.role !== 'admin' && !wf.isDemo && wf.ownerId !== actor.userId) {
+          res.status(403).json({
+            error: 'Forbidden: You do not have permission to create executions for this workflow.',
+          });
+          return;
+        }
+        const executionId = `exec-${crypto.randomBytes(4).toString('hex')}`;
+        const [created] = await db
+          .insert(executions)
+          .values({
+            executionId,
+            workflowId: wf.id,
+            prompt: parsed.data.prompt,
+            status: 'running',
+            integrityStatus: 'unverified',
+            isDemo: false,
+            triggeredBy: actor.label,
+          })
+          .returning();
+
+        broadcast(
+          'execution_started',
+          { executionId: created.executionId, workflowId: wf.workflowId },
+          { executionId: created.executionId, ownerUserId: wf.ownerId ?? actor.userId, isDemo: false },
+        );
+        res.status(201).json({
+          execution: {
+            executionId: created.executionId,
+            workflowId: wf.workflowId,
+            status: created.status,
+            startedAt: created.startedAt.toISOString(),
+          },
+        });
+      } catch (err) {
+        safeDbError(res, err, 'Failed to create execution.');
+      }
+    },
+  );
 
   router.get('/executions/:id', async (req, res) => {
     try {
@@ -785,7 +931,11 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
   });
 
   // EVENTS INGESTION (API key or Firebase auth required!)
-  router.post('/events', requireAuthOrApiKey, async (req: AuthRequest, res) => {
+  router.post(
+    '/events',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
     const parsed = createEventSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid event payload.', issues: parsed.error.issues });
@@ -793,6 +943,11 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     }
 
     try {
+      const actor = await resolveActor(req);
+      if (!actor) {
+        res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+        return;
+      }
       const [execRow] = await db
         .select()
         .from(executions)
@@ -801,108 +956,170 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         res.status(404).json({ error: 'Target execution not found.' });
         return;
       }
-
-      const existing = await db
+      const [wfRow] = await db
         .select()
-        .from(executionEvents)
-        .where(eq(executionEvents.executionId, execRow.id))
-        .orderBy(asc(executionEvents.sequenceIndex));
-
-      const sequenceIndex = existing.length;
-      const prevHash = existing.length > 0 ? existing[existing.length - 1].eventHash : GENESIS_PREV_HASH;
-      const eventId = `evt-${execRow.executionId.slice(-6)}-${String(sequenceIndex + 1).padStart(2, '0')}`;
-      const eventTimestamp = new Date().toISOString();
-
-      const eventHash = computeEventHash({
-        eventId,
-        executionRef: execRow.executionId,
-        sequenceIndex,
-        parentEventId: parsed.data.parentEventId,
-        agentName: parsed.data.agentName,
-        eventType: parsed.data.eventType,
-        label: parsed.data.label,
-        inputPayload: parsed.data.inputPayload,
-        outputPayload: parsed.data.outputPayload,
-        metadata: parsed.data.metadata,
-        status: parsed.data.status,
-        eventTimestamp,
-        prevHash,
-      });
-
-      await db.insert(executionEvents).values({
-        eventId,
-        executionId: execRow.id,
-        sequenceIndex,
-        parentEventId: parsed.data.parentEventId,
-        agentName: parsed.data.agentName,
-        eventType: parsed.data.eventType,
-        label: parsed.data.label,
-        inputPayload: parsed.data.inputPayload,
-        outputPayload: parsed.data.outputPayload,
-        metadata: parsed.data.metadata,
-        status: parsed.data.status,
-        durationMs: parsed.data.durationMs,
-        eventTimestamp,
-        prevHash,
-        eventHash,
-      });
-
-      if (parsed.data.eventType === 'tool_call') {
-        const toolName =
-          typeof parsed.data.metadata.tool === 'string'
-            ? parsed.data.metadata.tool
-            : parsed.data.label;
-        await db.insert(toolInvocations).values({
-          invocationId: `inv-${crypto.randomBytes(4).toString('hex')}`,
-          executionId: execRow.id,
-          eventId,
-          toolName,
-          callingAgent: parsed.data.agentName,
-          inputMetadata: parsed.data.inputPayload,
-          outputMetadata: parsed.data.outputPayload,
-          durationMs: parsed.data.durationMs,
-          status: parsed.data.status === 'failed' ? 'failed' : 'success',
+        .from(workflows)
+        .where(eq(workflows.id, execRow.workflowId));
+      const isOwner =
+        actor.role === 'admin' ||
+        execRow.isDemo ||
+        (wfRow?.ownerId != null && wfRow.ownerId === actor.userId) ||
+        (wfRow?.ownerId == null && execRow.triggeredBy === actor.label);
+      if (!isOwner) {
+        res.status(403).json({
+          error: 'Forbidden: You do not have permission to ingest events for this execution.',
         });
+        return;
       }
 
-      const isFinal = parsed.data.eventType === 'final_response';
-      await db
-        .update(executions)
-        .set({
-          totalEvents: sequenceIndex + 1,
-          durationMs: execRow.durationMs + parsed.data.durationMs,
-          ...(isFinal
-            ? {
-                status: 'success',
-                endedAt: new Date(),
-                finalResponse:
-                  typeof parsed.data.outputPayload.summary === 'string'
-                    ? parsed.data.outputPayload.summary
-                    : 'Completed via SDK ingestion.',
-              }
-            : {}),
-        })
-        .where(eq(executions.id, execRow.id));
+      if (execRow.finalizedAt) {
+        res.status(409).json({
+          error: 'Conflict: Cannot append events to a finalized execution.',
+        });
+        return;
+      }
 
-      broadcast('execution_event', {
-        executionId: execRow.executionId,
-        eventId,
-        sequenceIndex,
-        label: parsed.data.label,
-        eventHash,
+      const ingested = await db.transaction(async (tx) => {
+        // Lock the parent execution row to prevent concurrent sequence/chain forks.
+        const lockedResult = await tx.execute(
+          sql`SELECT id, execution_id, duration_ms, finalized_at FROM executions WHERE id = ${execRow.id} FOR UPDATE`,
+        );
+        const lockedRow = lockedResult.rows[0] as
+          | { id: number; execution_id: string; duration_ms: number; finalized_at: Date | string | null }
+          | undefined;
+        if (!lockedRow || lockedRow.finalized_at) {
+          throw new Error('EXECUTION_FINALIZED');
+        }
+
+        const [latest] = await tx
+          .select({
+            sequenceIndex: executionEvents.sequenceIndex,
+            eventHash: executionEvents.eventHash,
+          })
+          .from(executionEvents)
+          .where(eq(executionEvents.executionId, execRow.id))
+          .orderBy(desc(executionEvents.sequenceIndex))
+          .limit(1);
+
+        const sequenceIndex = latest ? latest.sequenceIndex + 1 : 0;
+        const prevHash = latest ? latest.eventHash : GENESIS_PREV_HASH;
+        const eventId = `evt-${crypto.randomUUID().slice(0, 12)}`;
+        const eventTimestamp = new Date().toISOString();
+
+        const eventHash = computeEventHash({
+          hashVersion: HASH_VERSION_V2,
+          eventId,
+          executionRef: execRow.executionId,
+          sequenceIndex,
+          parentEventId: parsed.data.parentEventId,
+          agentId: parsed.data.agentId ?? null,
+          agentName: parsed.data.agentName,
+          eventType: parsed.data.eventType,
+          label: parsed.data.label,
+          inputPayload: parsed.data.inputPayload,
+          outputPayload: parsed.data.outputPayload,
+          metadata: parsed.data.metadata,
+          status: parsed.data.status,
+          durationMs: parsed.data.durationMs,
+          eventTimestamp,
+          prevHash,
+        });
+
+        await tx.insert(executionEvents).values({
+          eventId,
+          executionId: execRow.id,
+          sequenceIndex,
+          parentEventId: parsed.data.parentEventId,
+          agentId: parsed.data.agentId ?? null,
+          agentName: parsed.data.agentName,
+          eventType: parsed.data.eventType,
+          label: parsed.data.label,
+          inputPayload: parsed.data.inputPayload,
+          outputPayload: parsed.data.outputPayload,
+          metadata: parsed.data.metadata,
+          status: parsed.data.status,
+          durationMs: parsed.data.durationMs,
+          eventTimestamp,
+          prevHash,
+          eventHash,
+          hashVersion: HASH_VERSION_V2,
+        });
+
+        if (parsed.data.eventType === 'tool_call') {
+          const toolName =
+            typeof parsed.data.metadata.tool === 'string'
+              ? parsed.data.metadata.tool
+              : parsed.data.label;
+          await tx.insert(toolInvocations).values({
+            invocationId: `inv-${crypto.randomBytes(6).toString('hex')}`,
+            executionId: execRow.id,
+            eventId,
+            toolName,
+            callingAgent: parsed.data.agentName,
+            inputMetadata: parsed.data.inputPayload,
+            outputMetadata: parsed.data.outputPayload,
+            durationMs: parsed.data.durationMs,
+            status: parsed.data.status === 'failed' ? 'failed' : 'success',
+          });
+        }
+
+        const isFinal = parsed.data.eventType === 'final_response';
+        await tx
+          .update(executions)
+          .set({
+            totalEvents: sequenceIndex + 1,
+            durationMs: Number(lockedRow.duration_ms ?? 0) + parsed.data.durationMs,
+            ...(isFinal
+              ? {
+                  status: 'success',
+                  endedAt: new Date(),
+                  finalResponse:
+                    typeof parsed.data.outputPayload.summary === 'string'
+                      ? parsed.data.outputPayload.summary
+                      : 'Completed via SDK ingestion.',
+                }
+              : {}),
+          })
+          .where(eq(executions.id, execRow.id));
+
+        return { eventId, sequenceIndex, prevHash, eventHash, eventTimestamp };
       });
+
+      broadcast(
+        'execution_event',
+        {
+          executionId: execRow.executionId,
+          eventId: ingested.eventId,
+          sequenceIndex: ingested.sequenceIndex,
+          label: parsed.data.label,
+          eventHash: ingested.eventHash,
+          hashVersion: HASH_VERSION_V2,
+        },
+        {
+          executionId: execRow.executionId,
+          ownerUserId: wfRow?.ownerId ?? null,
+          isDemo: execRow.isDemo,
+        },
+      );
 
       res.status(201).json({
         event: {
-          eventId,
+          eventId: ingested.eventId,
           executionId: execRow.executionId,
-          sequenceIndex,
-          prevHash,
-          eventHash,
-          eventTimestamp,
+          sequenceIndex: ingested.sequenceIndex,
+          hashVersion: HASH_VERSION_V2,
+          prevHash: ingested.prevHash,
+          eventHash: ingested.eventHash,
+          eventTimestamp: ingested.eventTimestamp,
         },
       });
     } catch (err) {
+      if (err instanceof Error && err.message === 'EXECUTION_FINALIZED') {
+        res.status(409).json({
+          error: 'Conflict: Cannot append events to a finalized execution.',
+        });
+        return;
+      }
       safeDbError(res, err, 'Failed to ingest execution event.');
     }
   });
@@ -945,6 +1162,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         eventTimestamp: ev.eventTimestamp,
         prevHash: ev.prevHash,
         eventHash: ev.eventHash,
+        hashVersion: ev.hashVersion ?? HASH_VERSION_V1,
         isTamperedDemo: ev.isTamperedDemo,
         hasBackup: Boolean(ev.originalBackup),
       }));
@@ -976,22 +1194,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
 
       const verification = verifyExecutionChain(
         execRow.executionId,
-        rows.map((ev) => ({
-          eventId: ev.eventId,
-          executionRef: execRow.executionId,
-          sequenceIndex: ev.sequenceIndex,
-          parentEventId: ev.parentEventId,
-          agentName: ev.agentName,
-          eventType: ev.eventType,
-          label: ev.label,
-          inputPayload: ev.inputPayload,
-          outputPayload: ev.outputPayload,
-          metadata: ev.metadata,
-          status: ev.status,
-          eventTimestamp: ev.eventTimestamp,
-          prevHash: ev.prevHash,
-          eventHash: ev.eventHash,
-        })),
+        toStoredChainEvents(execRow.executionId, rows),
       );
 
       const detailMap = new Map(verification.details.map((d) => [d.eventId, d]));
@@ -1065,8 +1268,17 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
   });
 
   // CRYPTOGRAPHIC VERIFICATION
-  router.post('/executions/:id/verify', optionalAuth, async (req: AuthRequest, res) => {
+  router.post(
+    '/executions/:id/verify',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
     try {
+      const actor = await resolveActor(req);
+      if (!actor) {
+        res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+        return;
+      }
       const idParam = String(req.params.id);
       const [execRow] = await db
         .select()
@@ -1074,6 +1286,21 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         .where(eq(executions.executionId, idParam));
       if (!execRow) {
         res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+      const [wfRow] = await db
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, execRow.workflowId));
+      const canVerify =
+        actor.role === 'admin' ||
+        execRow.isDemo ||
+        (wfRow?.ownerId != null && wfRow.ownerId === actor.userId) ||
+        (wfRow?.ownerId == null && execRow.triggeredBy === actor.label);
+      if (!canVerify) {
+        res.status(403).json({
+          error: 'Forbidden: You do not have permission to verify this execution.',
+        });
         return;
       }
 
@@ -1085,22 +1312,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
 
       const verification = verifyExecutionChain(
         execRow.executionId,
-        rows.map((ev) => ({
-          eventId: ev.eventId,
-          executionRef: execRow.executionId,
-          sequenceIndex: ev.sequenceIndex,
-          parentEventId: ev.parentEventId,
-          agentName: ev.agentName,
-          eventType: ev.eventType,
-          label: ev.label,
-          inputPayload: ev.inputPayload,
-          outputPayload: ev.outputPayload,
-          metadata: ev.metadata,
-          status: ev.status,
-          eventTimestamp: ev.eventTimestamp,
-          prevHash: ev.prevHash,
-          eventHash: ev.eventHash,
-        })),
+        toStoredChainEvents(execRow.executionId, rows),
       );
 
       await db
@@ -1153,11 +1365,19 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         }
       }
 
-      broadcast('integrity_verified', {
-        executionId: execRow.executionId,
-        status: verification.status,
-        checkId: saved.checkId,
-      });
+      broadcast(
+        'integrity_verified',
+        {
+          executionId: execRow.executionId,
+          status: verification.status,
+          checkId: saved.checkId,
+        },
+        {
+          executionId: execRow.executionId,
+          ownerUserId: wfRow?.ownerId ?? null,
+          isDemo: execRow.isDemo,
+        },
+      );
 
       res.json({
         report: {
@@ -1172,6 +1392,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
           summary: saved.summary,
           checkedBy: saved.checkedBy,
           checkedAt: saved.checkedAt.toISOString(),
+          hashVersionsSeen: verification.hashVersionsSeen,
         },
       });
     } catch (err) {
@@ -1179,8 +1400,299 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     }
   });
 
-  // INTERACTIVE TAMPER DEMONSTRATION
-  router.post('/executions/:id/tamper-demo', optionalAuth, async (req: AuthRequest, res) => {
+  // ATOMIC EXECUTION FINALIZATION (Merkle root + Ed25519 signed commitment)
+  router.post(
+    '/executions/:id/finalize',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+      try {
+        const actor = await resolveActor(req);
+        if (!actor) {
+          res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+          return;
+        }
+        const signer = signingRegistry.activeSigner;
+        if (!signer) {
+          res.status(503).json({
+            error:
+              'Ed25519 signing key is not configured on the server. Set PROOFFLOW_SIGNING_PRIVATE_KEY to finalize executions.',
+          });
+          return;
+        }
+
+        const idParam = String(req.params.id);
+        const result = await db.transaction(async (tx) => {
+          const lockedResult = await tx.execute(
+            sql`SELECT id, execution_id, workflow_id, status, is_demo, triggered_by, finalized_at FROM executions WHERE execution_id = ${idParam} FOR UPDATE`,
+          );
+          const execRow = lockedResult.rows[0] as
+            | {
+                id: number;
+                execution_id: string;
+                workflow_id: number;
+                status: string;
+                is_demo: boolean;
+                triggered_by: string;
+                finalized_at: Date | string | null;
+              }
+            | undefined;
+
+          if (!execRow) {
+            return { kind: 'not_found' as const };
+          }
+
+          const [wfRow] = await tx
+            .select()
+            .from(workflows)
+            .where(eq(workflows.id, execRow.workflow_id));
+          const allowed =
+            actor.role === 'admin' ||
+            execRow.is_demo ||
+            (wfRow?.ownerId != null && wfRow.ownerId === actor.userId) ||
+            (wfRow?.ownerId == null && execRow.triggered_by === actor.label);
+          if (!allowed) {
+            return { kind: 'forbidden' as const };
+          }
+          if (execRow.finalized_at) {
+            return { kind: 'already_finalized' as const };
+          }
+
+          const rows = await tx
+            .select()
+            .from(executionEvents)
+            .where(eq(executionEvents.executionId, execRow.id))
+            .orderBy(asc(executionEvents.sequenceIndex));
+
+          const chainEvents = toStoredChainEvents(execRow.execution_id, rows);
+          const verification = verifyExecutionChain(execRow.execution_id, chainEvents);
+          if (verification.status !== 'verified') {
+            return { kind: 'verification_failed' as const, verification };
+          }
+
+          const orderedHashes = chainEvents.map((e) => e.eventHash);
+          const merkleRoot = computeMerkleRoot(orderedHashes);
+          const finalEventHash = orderedHashes[orderedHashes.length - 1];
+          const committedAt = new Date();
+          const commitment = buildExecutionCommitment({
+            executionId: execRow.execution_id,
+            finalEventHash,
+            eventCount: chainEvents.length,
+            merkleRoot,
+            committedAt: committedAt.toISOString(),
+            keyId: signer.keyId,
+          });
+          const signed = await signer.signCommitment(commitment);
+
+          await tx
+            .update(executions)
+            .set({
+              status: execRow.status === 'running' ? 'success' : execRow.status,
+              integrityStatus: 'verified',
+              endedAt: committedAt,
+              commitmentVersion: COMMITMENT_VERSION_V1,
+              merkleRoot,
+              finalEventHash,
+              commitmentSignature: signed.signature,
+              signingKeyId: signed.keyId,
+              committedAt,
+              finalizedAt: committedAt,
+            })
+            .where(eq(executions.id, execRow.id));
+
+          return {
+            kind: 'finalized' as const,
+            executionId: execRow.execution_id,
+            ownerUserId: wfRow?.ownerId ?? null,
+            isDemo: execRow.is_demo,
+            verification,
+            signed,
+          };
+        });
+
+        if (result.kind === 'not_found') {
+          res.status(404).json({ error: 'Execution not found.' });
+          return;
+        }
+        if (result.kind === 'forbidden') {
+          res.status(403).json({
+            error: 'Forbidden: You do not have permission to finalize this execution.',
+          });
+          return;
+        }
+        if (result.kind === 'already_finalized') {
+          res.status(409).json({ error: 'Conflict: Execution is already finalized.' });
+          return;
+        }
+        if (result.kind === 'verification_failed') {
+          res.status(422).json({
+            error: `Cannot finalize execution because verification status is '${result.verification.status}'.`,
+            verification: result.verification,
+          });
+          return;
+        }
+
+        broadcast(
+          'execution_finalized',
+          {
+            executionId: result.executionId,
+            merkleRoot: result.signed.commitment.merkle_root,
+            signingKeyId: result.signed.keyId,
+            eventCount: result.signed.commitment.event_count,
+          },
+          {
+            executionId: result.executionId,
+            ownerUserId: result.ownerUserId,
+            isDemo: result.isDemo,
+          },
+        );
+
+        res.json({
+          executionId: result.executionId,
+          finalized: true,
+          commitment: result.signed.commitment,
+          signature: result.signed.signature,
+          signingKeyId: result.signed.keyId,
+          publicKeyPem: result.signed.publicKeyPem,
+          verification: result.verification,
+        });
+      } catch (err) {
+        safeDbError(res, err, 'Failed to finalize execution.');
+      }
+    },
+  );
+
+  // ADMIN-ONLY EXPLICIT EXECUTION REOPEN (preserves immutability for ordinary callers)
+  router.post(
+    '/executions/:id/reopen',
+    requireAuth,
+    requireRole(['admin']),
+    async (req: AuthRequest, res) => {
+      try {
+        const idParam = String(req.params.id);
+        const [execRow] = await db
+          .select()
+          .from(executions)
+          .where(eq(executions.executionId, idParam));
+        if (!execRow) {
+          res.status(404).json({ error: 'Execution not found.' });
+          return;
+        }
+        if (!execRow.finalizedAt) {
+          res.status(409).json({ error: 'Execution is not currently finalized.' });
+          return;
+        }
+
+        await db
+          .update(executions)
+          .set({
+            status: 'running',
+            integrityStatus: 'unverified',
+            commitmentVersion: null,
+            merkleRoot: null,
+            finalEventHash: null,
+            commitmentSignature: null,
+            signingKeyId: null,
+            committedAt: null,
+            finalizedAt: null,
+          })
+          .where(eq(executions.id, execRow.id));
+
+        res.json({
+          executionId: execRow.executionId,
+          reopened: true,
+          reopenedBy: req.actorLabel ?? 'admin',
+        });
+      } catch (err) {
+        safeDbError(res, err, 'Failed to reopen execution.');
+      }
+    },
+  );
+
+  // DOWNLOADABLE INDEPENDENT PROOF BUNDLE
+  router.get('/executions/:id/proof-bundle', async (req, res) => {
+    try {
+      const idParam = String(req.params.id);
+      const [execRow] = await db
+        .select()
+        .from(executions)
+        .where(eq(executions.executionId, idParam));
+      if (!execRow) {
+        res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+      if (
+        !execRow.finalizedAt ||
+        !execRow.merkleRoot ||
+        !execRow.finalEventHash ||
+        !execRow.commitmentSignature ||
+        !execRow.signingKeyId ||
+        !execRow.committedAt
+      ) {
+        res.status(409).json({
+          error: 'Execution has not been finalized with a signed commitment yet.',
+        });
+        return;
+      }
+
+      const [wfRow] = await db
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, execRow.workflowId));
+
+      const rows = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.executionId, execRow.id))
+        .orderBy(asc(executionEvents.sequenceIndex));
+
+      const chainEvents = toStoredChainEvents(execRow.executionId, rows);
+      const commitment: ExecutionCommitmentPayload = {
+        commitment_version: COMMITMENT_VERSION_V1,
+        execution_id: execRow.executionId,
+        final_event_hash: execRow.finalEventHash,
+        event_count: chainEvents.length,
+        merkle_root: execRow.merkleRoot,
+        committed_at: execRow.committedAt.toISOString(),
+        key_id: execRow.signingKeyId,
+      };
+      const publicKeyRecord = signingRegistry.getPublicKeyById(execRow.signingKeyId);
+
+      const bundle = buildProofBundle({
+        executionId: execRow.executionId,
+        workflowId: wfRow?.workflowId ?? 'unknown',
+        events: chainEvents,
+        merkleRoot: execRow.merkleRoot,
+        finalEventHash: execRow.finalEventHash,
+        commitment,
+        signature: execRow.commitmentSignature,
+        publicKeyRecord,
+      });
+
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="proofflow-proof-${execRow.executionId}.json"`,
+      );
+      res.setHeader('Content-Type', 'application/json');
+      res.json(bundle);
+    } catch (err) {
+      safeDbError(res, err, 'Failed to generate proof bundle.');
+    }
+  });
+
+  // INTERACTIVE TAMPER DEMONSTRATION (strictly gated by env flag + isDemo === true)
+  router.post(
+    '/executions/:id/tamper-demo',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+    if (!isTamperDemoEnabled()) {
+      res.status(403).json({
+        error: 'Forbidden: Demo tamper simulation is disabled in this environment.',
+      });
+      return;
+    }
+
     const parsed = tamperDemoSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid tamper request.' });
@@ -1195,6 +1707,12 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         .where(eq(executions.executionId, idParam));
       if (!execRow) {
         res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+      if (!execRow.isDemo) {
+        res.status(403).json({
+          error: 'Forbidden: Demo tamper simulation is only permitted on demo executions.',
+        });
         return;
       }
 
@@ -1242,10 +1760,17 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         .set({ integrityStatus: 'unverified' })
         .where(eq(executions.id, execRow.id));
 
-      broadcast('execution_tampered_demo', {
-        executionId: execRow.executionId,
-        eventId: target.eventId,
-      });
+      broadcast(
+        'execution_tampered_demo',
+        {
+          executionId: execRow.executionId,
+          eventId: target.eventId,
+        },
+        {
+          executionId: execRow.executionId,
+          isDemo: true,
+        },
+      );
 
       res.json({
         executionId: execRow.executionId,
@@ -1257,8 +1782,19 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     }
   });
 
-  // RESTORE ORIGINAL DEMO EVENT
-  router.post('/executions/:id/restore-demo', optionalAuth, async (req: AuthRequest, res) => {
+  // RESTORE ORIGINAL DEMO EVENT (strictly gated by env flag + isDemo === true)
+  router.post(
+    '/executions/:id/restore-demo',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+    if (!isTamperDemoEnabled()) {
+      res.status(403).json({
+        error: 'Forbidden: Demo restoration is disabled in this environment.',
+      });
+      return;
+    }
+
     try {
       const idParam = String(req.params.id);
       const [execRow] = await db
@@ -1267,6 +1803,12 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         .where(eq(executions.executionId, idParam));
       if (!execRow) {
         res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+      if (!execRow.isDemo) {
+        res.status(403).json({
+          error: 'Forbidden: Demo restoration is only permitted on demo executions.',
+        });
         return;
       }
 
@@ -1334,26 +1876,38 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
   });
 
   // RUN LIVE 3-AGENT DEMONSTRATION
-  router.post('/demo/run', optionalAuth, async (req: AuthRequest, res) => {
-    const parsed = demoRunSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Please provide a valid research prompt (3–1000 characters).' });
-      return;
-    }
+  router.post(
+    '/demo/run',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+      const parsed = demoRunSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Please provide a valid research prompt (3–1000 characters).' });
+        return;
+      }
 
-    try {
-      const result = await runLiveResearchDemo({
-        prompt: parsed.data.prompt,
-        workflowId: parsed.data.workflowId,
-        injectTamper: parsed.data.injectTamper,
-        triggeredBy: req.actorLabel ?? 'interactive-demo',
-        broadcast,
-      });
-      res.status(201).json(result);
-    } catch (err) {
-      safeDbError(res, err, 'Failed to run research assistant demonstration.');
-    }
-  });
+      if (parsed.data.injectTamper && !isTamperDemoEnabled()) {
+        res.status(403).json({
+          error: 'Forbidden: Demo tamper injection is disabled in this environment.',
+        });
+        return;
+      }
+
+      try {
+        const result = await runLiveResearchDemo({
+          prompt: parsed.data.prompt,
+          workflowId: parsed.data.workflowId,
+          injectTamper: parsed.data.injectTamper,
+          triggeredBy: req.actorLabel ?? 'interactive-demo',
+          broadcast,
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        safeDbError(res, err, 'Failed to run research assistant demonstration.');
+      }
+    },
+  );
 
   // AGENTS + DEPENDENCIES
   router.get('/agents', async (_req, res) => {
@@ -1602,58 +2156,117 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     }
   });
 
-  router.patch('/anomalies/:alertId', optionalAuth, async (req: AuthRequest, res) => {
-    const parsed = updateAnomalySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid anomaly update payload.' });
-      return;
-    }
-
-    try {
-      const alertId = String(req.params.alertId);
-      const [existing] = await db.select().from(anomalies).where(eq(anomalies.alertId, alertId));
-      if (!existing) {
-        res.status(404).json({ error: 'Anomaly alert not found.' });
+  router.patch(
+    '/anomalies/:alertId',
+    requireAuthOrApiKey,
+    requireScope(['ingest', 'admin']),
+    async (req: AuthRequest, res) => {
+      const parsed = updateAnomalySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid anomaly update payload.' });
         return;
       }
 
-      const [updated] = await db
-        .update(anomalies)
-        .set({
-          status: parsed.data.status,
-          resolutionNotes: parsed.data.resolutionNotes ?? existing.resolutionNotes,
-          acknowledgedBy:
-            parsed.data.status === 'acknowledged'
-              ? (req.actorLabel ?? 'console-operator')
-              : existing.acknowledgedBy,
-          acknowledgedAt:
-            parsed.data.status === 'acknowledged' ? new Date() : existing.acknowledgedAt,
-        })
-        .where(eq(anomalies.id, existing.id))
-        .returning();
+      try {
+        const actor = await resolveActor(req);
+        if (!actor) {
+          res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+          return;
+        }
+        // Write (ingest) API keys cannot modify security/integrity alerts.
+        if (actor.authType === 'api_key' && actor.scope !== 'admin') {
+          res.status(403).json({
+            error: 'Forbidden: Administrator API key scope is required to update anomaly alerts.',
+          });
+          return;
+        }
 
-      broadcast('anomaly_updated', { alertId: updated.alertId, status: updated.status });
+        const alertId = String(req.params.alertId);
+        const [existing] = await db.select().from(anomalies).where(eq(anomalies.alertId, alertId));
+        if (!existing) {
+          res.status(404).json({ error: 'Anomaly alert not found.' });
+          return;
+        }
 
-      res.json({
-        anomaly: {
-          alertId: updated.alertId,
-          executionRef: updated.executionRef,
-          eventId: updated.eventId,
-          anomalyType: updated.anomalyType,
-          severity: updated.severity,
-          description: updated.description,
-          detectionReason: updated.detectionReason,
-          status: updated.status,
-          detectedAt: updated.detectedAt.toISOString(),
-          acknowledgedBy: updated.acknowledgedBy,
-          acknowledgedAt: updated.acknowledgedAt ? updated.acknowledgedAt.toISOString() : null,
-          resolutionNotes: updated.resolutionNotes,
-        },
-      });
-    } catch (err) {
-      safeDbError(res, err, 'Failed to update anomaly status.');
-    }
-  });
+        // Critical integrity alerts can only be mutated/acknowledged by administrators.
+        if (existing.anomalyType === 'broken_hash_chain' && actor.role !== 'admin') {
+          res.status(403).json({
+            error: 'Forbidden: Only administrators can update critical integrity alerts.',
+          });
+          return;
+        }
+
+        let ownerUserId: number | null = null;
+        let isDemoAlert = false;
+        if (existing.executionId != null) {
+          const [execRow] = await db
+            .select()
+            .from(executions)
+            .where(eq(executions.id, existing.executionId));
+          if (execRow) {
+            isDemoAlert = execRow.isDemo;
+            const [wfRow] = await db
+              .select()
+              .from(workflows)
+              .where(eq(workflows.id, execRow.workflowId));
+            ownerUserId = wfRow?.ownerId ?? null;
+          }
+        }
+
+        if (actor.role !== 'admin' && !isDemoAlert && ownerUserId !== actor.userId) {
+          res.status(403).json({
+            error: 'Forbidden: You do not have permission to update this anomaly alert.',
+          });
+          return;
+        }
+
+        const [updated] = await db
+          .update(anomalies)
+          .set({
+            status: parsed.data.status,
+            resolutionNotes: parsed.data.resolutionNotes ?? existing.resolutionNotes,
+            acknowledgedBy:
+              parsed.data.status === 'acknowledged'
+                ? actor.label
+                : existing.acknowledgedBy,
+            acknowledgedAt:
+              parsed.data.status === 'acknowledged' ? new Date() : existing.acknowledgedAt,
+          })
+          .where(eq(anomalies.id, existing.id))
+          .returning();
+
+        broadcast(
+          'anomaly_updated',
+          { alertId: updated.alertId, status: updated.status },
+          {
+            executionId: existing.executionRef ?? undefined,
+            ownerUserId,
+            isDemo: isDemoAlert,
+            adminOnly: existing.anomalyType === 'broken_hash_chain' && !isDemoAlert,
+          },
+        );
+
+        res.json({
+          anomaly: {
+            alertId: updated.alertId,
+            executionRef: updated.executionRef,
+            eventId: updated.eventId,
+            anomalyType: updated.anomalyType,
+            severity: updated.severity,
+            description: updated.description,
+            detectionReason: updated.detectionReason,
+            status: updated.status,
+            detectedAt: updated.detectedAt.toISOString(),
+            acknowledgedBy: updated.acknowledgedBy,
+            acknowledgedAt: updated.acknowledgedAt ? updated.acknowledgedAt.toISOString() : null,
+            resolutionNotes: updated.resolutionNotes,
+          },
+        });
+      } catch (err) {
+        safeDbError(res, err, 'Failed to update anomaly status.');
+      }
+    },
+  );
 
   // AUTHENTICATED USER PROFILE & SETTINGS
   router.get('/me', requireAuth, async (req: AuthRequest, res) => {
@@ -1753,6 +2366,13 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
 
     try {
       const userRow = await getOrCreateUserFromToken(req.user!);
+      if (!canMintApiKeyScope(userRow.role, parsed.data.roleScope)) {
+        res.status(403).json({
+          error: `Forbidden: Role '${userRow.role}' cannot create API keys with '${parsed.data.roleScope}' scope.`,
+        });
+        return;
+      }
+
       const rawKey = `pf_${crypto.randomBytes(24).toString('base64url')}`;
       const keyPrefix = `${rawKey.slice(0, 10)}...${rawKey.slice(-4)}`;
       const keyHash = hashApiKey(rawKey);

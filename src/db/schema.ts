@@ -8,6 +8,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -85,7 +86,10 @@ export const apiKeys = pgTable(
     lastUsedAt: timestamp('last_used_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('api_keys_user_idx').on(table.userId), index('api_keys_hash_idx').on(table.keyHash)],
+  (table) => [
+    index('api_keys_user_idx').on(table.userId),
+    uniqueIndex('api_keys_hash_unique_idx').on(table.keyHash),
+  ],
 );
 
 export const workflows = pgTable(
@@ -128,18 +132,27 @@ export const executions = pgTable(
     prompt: text('prompt').notNull(),
     finalResponse: text('final_response'),
     status: text('status').notNull().default('running'), // running | success | failed
-    integrityStatus: text('integrity_status').notNull().default('unverified'), // verified | tampered | unverified
+    integrityStatus: text('integrity_status').notNull().default('unverified'), // verified | tampered | unverified | invalid | empty | unsupported_version
     startedAt: timestamp('started_at').defaultNow().notNull(),
     endedAt: timestamp('ended_at'),
     durationMs: integer('duration_ms').notNull().default(0),
     totalEvents: integer('total_events').notNull().default(0),
     isDemo: boolean('is_demo').notNull().default(false),
     triggeredBy: text('triggered_by').notNull().default('system-demo'),
+    commitmentVersion: text('commitment_version'),
+    merkleRoot: text('merkle_root'),
+    finalEventHash: text('final_event_hash'),
+    commitmentSignature: text('commitment_signature'),
+    signingKeyId: text('signing_key_id'),
+    committedAt: timestamp('committed_at'),
+    finalizedAt: timestamp('finalized_at'),
   },
   (table) => [
     index('executions_workflow_idx').on(table.workflowId),
     index('executions_status_idx').on(table.status),
     index('executions_started_idx').on(table.startedAt),
+    index('executions_signing_key_idx').on(table.signingKeyId),
+    index('executions_finalized_idx').on(table.finalizedAt),
   ],
 );
 
@@ -165,13 +178,14 @@ export const executionEvents = pgTable(
     eventTimestamp: text('event_timestamp').notNull(), // canonical ISO string used in SHA-256 digest
     prevHash: text('prev_hash').notNull(),
     eventHash: text('event_hash').notNull(),
+    hashVersion: text('hash_version').notNull().default('pf-ev-v1'), // existing rows remain pf-ev-v1; new rows write pf-ev-v2
     originalBackup: jsonb('original_backup').$type<Record<string, unknown> | null>(),
     isTamperedDemo: boolean('is_tampered_demo').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
     index('exec_events_execution_idx').on(table.executionId),
-    index('exec_events_seq_idx').on(table.executionId, table.sequenceIndex),
+    uniqueIndex('exec_events_seq_unique_idx').on(table.executionId, table.sequenceIndex),
   ],
 );
 
@@ -183,7 +197,9 @@ export const toolInvocations = pgTable(
     executionId: integer('execution_id')
       .references(() => executions.id, { onDelete: 'cascade' })
       .notNull(),
-    eventId: text('event_id').notNull(),
+    eventId: text('event_id')
+      .notNull()
+      .references(() => executionEvents.eventId, { onDelete: 'cascade' }),
     toolName: text('tool_name').notNull(),
     callingAgent: text('calling_agent').notNull(),
     inputMetadata: jsonb('input_metadata').$type<Record<string, unknown>>().notNull(),
@@ -194,6 +210,7 @@ export const toolInvocations = pgTable(
   },
   (table) => [
     index('tool_inv_execution_idx').on(table.executionId),
+    index('tool_inv_event_idx').on(table.eventId),
     index('tool_inv_tool_idx').on(table.toolName),
   ],
 );
@@ -206,7 +223,7 @@ export const integrityChecks = pgTable(
     executionId: integer('execution_id')
       .references(() => executions.id, { onDelete: 'cascade' })
       .notNull(),
-    status: text('status').notNull(), // verified | tampered
+    status: text('status').notNull(), // verified | tampered | invalid | empty | unsupported_version
     totalEventsChecked: integer('total_events_checked').notNull(),
     validEventsCount: integer('valid_events_count').notNull(),
     firstBrokenEventId: text('first_broken_event_id'),
@@ -217,6 +234,7 @@ export const integrityChecks = pgTable(
           eventId: string;
           sequenceIndex: number;
           label: string;
+          hashVersion?: string;
           storedPrevHash: string;
           expectedPrevHash: string;
           storedHash: string;
@@ -224,6 +242,11 @@ export const integrityChecks = pgTable(
           prevLinkValid: boolean;
           digestValid: boolean;
           parentValid: boolean;
+          sequenceValid?: boolean;
+          uniqueEventId?: boolean;
+          executionIdValid?: boolean;
+          hashFormatValid?: boolean;
+          timestampValid?: boolean;
           issue: string | null;
         }>
       >()
@@ -242,7 +265,7 @@ export const anomalies = pgTable(
     alertId: text('alert_id').notNull().unique(),
     executionId: integer('execution_id').references(() => executions.id, { onDelete: 'cascade' }),
     executionRef: text('execution_ref'),
-    eventId: text('event_id'),
+    eventId: text('event_id').references(() => executionEvents.eventId, { onDelete: 'set null' }),
     anomalyType: text('anomaly_type').notNull(), // unexpected_tool | unknown_agent | broken_hash_chain | missing_parent | repeated_tool_failure | unusual_sequence | unexpected_termination
     severity: text('severity').notNull(), // critical | high | medium | low | informational
     description: text('description').notNull(),
@@ -256,6 +279,8 @@ export const anomalies = pgTable(
   (table) => [
     index('anomalies_severity_idx').on(table.severity),
     index('anomalies_status_idx').on(table.status),
+    index('anomalies_execution_idx').on(table.executionId),
+    index('anomalies_event_idx').on(table.eventId),
   ],
 );
 

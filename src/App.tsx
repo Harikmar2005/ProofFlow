@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Activity,
@@ -124,38 +124,136 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Real-time WebSocket listener for live trace updates
+  const wsRef = useRef<WebSocket | null>(null);
+  const subscribedExecRef = useRef<string | null>(null);
+  const selectedExecRef = useRef<string | null>(selectedExecutionId);
+  const loadCoreDataRef = useRef(loadCoreData);
+
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    let socket: WebSocket | null = null;
-    try {
-      socket = new WebSocket(wsUrl);
-      socket.onopen = () => setWsConnected(true);
-      socket.onclose = () => setWsConnected(false);
-      socket.onerror = () => setWsConnected(false);
-      socket.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (
-            msg.type === 'execution_completed' ||
-            msg.type === 'integrity_verified' ||
-            msg.type === 'anomaly_updated' ||
-            msg.type === 'workflow_created'
-          ) {
-            loadCoreData();
-          }
-        } catch {
-          // ignore malformed messages
-        }
-      };
-    } catch {
-      setWsConnected(false);
-    }
-    return () => {
-      socket?.close();
-    };
+    selectedExecRef.current = selectedExecutionId;
+  }, [selectedExecutionId]);
+
+  useEffect(() => {
+    loadCoreDataRef.current = loadCoreData;
   }, [loadCoreData]);
+
+  // Authenticated real-time WebSocket stream using short-lived single-use ticket
+  useEffect(() => {
+    if (!firebaseUser) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      subscribedExecRef.current = null;
+      setWsConnected(false);
+      return;
+    }
+
+    let cancelled = false;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const connect = async () => {
+      if (cancelled) return;
+      try {
+        const ticketRes = await apiFetch('/api/v1/ws-ticket', { method: 'POST' });
+        if (!ticketRes.ok) {
+          throw new Error('Ticket request failed');
+        }
+        const ticketData = (await ticketRes.json()) as {
+          ticket?: string;
+          subprotocol?: string;
+        };
+        if (cancelled || !ticketData.ticket) return;
+
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${protocol}//${window.location.host}/ws`;
+        const subprotocol = ticketData.subprotocol || 'proofflow-v1';
+
+        socket = new WebSocket(wsUrl, [subprotocol, `pf-ticket-${ticketData.ticket}`]);
+        wsRef.current = socket;
+
+        socket.onopen = () => {
+          attempt = 0;
+          setWsConnected(true);
+          const activeId = selectedExecRef.current;
+          if (activeId && socket?.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'subscribe', executionId: activeId }));
+            subscribedExecRef.current = activeId;
+          }
+        };
+
+        socket.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (
+              msg.type === 'execution_completed' ||
+              msg.type === 'execution_started' ||
+              msg.type === 'execution_event' ||
+              msg.type === 'execution_tampered_demo' ||
+              msg.type === 'integrity_verified' ||
+              msg.type === 'anomaly_updated' ||
+              msg.type === 'workflow_created'
+            ) {
+              loadCoreDataRef.current();
+            }
+          } catch {
+            // ignore malformed messages
+          }
+        };
+
+        const scheduleReconnect = () => {
+          setWsConnected(false);
+          if (wsRef.current === socket) wsRef.current = null;
+          subscribedExecRef.current = null;
+          if (cancelled) return;
+          const delay = Math.min(1000 * 2 ** attempt, 15_000);
+          attempt += 1;
+          reconnectTimer = setTimeout(() => {
+            void connect();
+          }, delay);
+        };
+
+        socket.onclose = scheduleReconnect;
+        socket.onerror = () => {
+          setWsConnected(false);
+        };
+      } catch {
+        setWsConnected(false);
+        if (!cancelled) {
+          const delay = Math.min(2000 * 2 ** attempt, 15_000);
+          attempt += 1;
+          reconnectTimer = setTimeout(() => {
+            void connect();
+          }, delay);
+        }
+      }
+    };
+
+    void connect();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      socket?.close();
+      wsRef.current = null;
+      subscribedExecRef.current = null;
+    };
+  }, [firebaseUser]);
+
+  // Incrementally switch execution subscriptions over the existing socket
+  useEffect(() => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const prev = subscribedExecRef.current;
+    if (prev && prev !== selectedExecutionId) {
+      socket.send(JSON.stringify({ type: 'unsubscribe', executionId: prev }));
+      subscribedExecRef.current = null;
+    }
+    if (selectedExecutionId && selectedExecutionId !== prev) {
+      socket.send(JSON.stringify({ type: 'subscribe', executionId: selectedExecutionId }));
+      subscribedExecRef.current = selectedExecutionId;
+    }
+  }, [selectedExecutionId, wsConnected]);
 
   function handleRangeChange(nextRange: AnalyticsRange) {
     setRange(nextRange);
@@ -242,7 +340,13 @@ export default function App() {
       <div className="px-4 py-3.5 border-t border-[#E5EAF1] text-[11px] text-[#64748B] space-y-1.5 bg-[#FAFCFF]">
         <div className="flex items-center gap-2 text-[#475569] font-medium">
           <Activity className={`h-3.5 w-3.5 ${wsConnected ? 'text-[#0D9488]' : 'text-[#94A3B8]'}`} />
-          <span>{wsConnected ? 'Live stream connected' : 'Stream reconnecting'}</span>
+          <span>
+            {wsConnected
+              ? 'Live stream connected'
+              : firebaseUser
+                ? 'Stream reconnecting'
+                : 'Sign in for live stream'}
+          </span>
         </div>
         <p className="text-[11px] text-[#94A3B8] leading-snug">
           Every AI Action. Every Decision. Verifiably Recorded.

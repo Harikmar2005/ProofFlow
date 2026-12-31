@@ -6,13 +6,23 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+function resolveSslConfig(host: string | undefined): false | { rejectUnauthorized: boolean } {
+  if (process.env['SQL_SSL'] === 'false' || !host) return false;
+  if (host.startsWith('/') || host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    return false;
+  }
+  return { rejectUnauthorized: true };
+}
+
 export const createPool = () => {
   if (!global._postgresPool) {
+    const sqlHost = process.env['SQL_HOST'];
     global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
+      host: sqlHost,
       user: process.env['SQL_USER'],
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
+      ssl: resolveSslConfig(sqlHost),
       max: 10,
       connectionTimeoutMillis: 15000,
     });

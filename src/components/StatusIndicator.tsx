@@ -56,7 +56,31 @@ export function IntegrityStatusText({ status }: { status: IntegrityStatus | stri
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#DC2626] whitespace-nowrap">
         <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>Verification Failed</span>
+        <span>Tampered</span>
+      </span>
+    );
+  }
+  if (status === 'invalid') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#C2410C] whitespace-nowrap">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>Invalid Chain</span>
+      </span>
+    );
+  }
+  if (status === 'empty') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] whitespace-nowrap">
+        <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>Empty</span>
+      </span>
+    );
+  }
+  if (status === 'unsupported_version') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4338CA] whitespace-nowrap">
+        <ShieldQuestion className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>Unsupported Ver.</span>
       </span>
     );
   }
