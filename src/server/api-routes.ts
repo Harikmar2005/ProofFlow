@@ -1,0 +1,1586 @@
+import crypto from 'node:crypto';
+import { Router, type Response } from 'express';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db/index.ts';
+import {
+  agents,
+  anomalies,
+  apiKeys,
+  executionEvents,
+  executions,
+  integrityChecks,
+  toolInvocations,
+  users,
+  workflows,
+} from '../db/schema.ts';
+import {
+  getOrCreateUserFromToken,
+  hashApiKey,
+  optionalAuth,
+  requireAuth,
+  requireAuthOrApiKey,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+import { computeEventHash, GENESIS_PREV_HASH, verifyExecutionChain } from './crypto.ts';
+import { evaluateExecutionAnomalies } from './anomaly-detector.ts';
+import { runLiveResearchDemo, type WsBroadcaster } from './demo-runner.ts';
+import { ensureDemoDataSeeded } from './seed.ts';
+import type {
+  AgentDependencyEdgeDTO,
+  AgentStatsDTO,
+  AnomalyDTO,
+  ExecutionEventDTO,
+  ExecutionSummary,
+  GraphEdgeDTO,
+  GraphNodeDTO,
+  ToolInvocationDTO,
+  ToolStatDTO,
+  WorkflowSummary,
+} from '../shared/types.ts';
+
+function safeDbError(res: Response, err: unknown, fallback: string) {
+  console.error(fallback, err);
+  res.status(500).json({ error: fallback });
+}
+
+function getNodeKind(eventType: string, status: string): GraphNodeDTO['data']['nodeKind'] {
+  if (status === 'failed' || eventType === 'error') return 'error';
+  if (eventType === 'user_request') return 'user';
+  if (eventType === 'final_response') return 'output';
+  if (eventType === 'verification_check') return 'verification';
+  if (eventType === 'tool_call' || eventType === 'tool_result') return 'tool';
+  return 'agent';
+}
+
+const createWorkflowSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().min(4).max(600),
+  status: z.enum(['active', 'paused', 'archived']).optional().default('active'),
+  tags: z.array(z.string().trim().min(1).max(32)).max(8).optional().default([]),
+});
+
+const createExecutionSchema = z.object({
+  workflowId: z.string().trim().min(2).max(100),
+  prompt: z.string().trim().min(2).max(2000),
+});
+
+const createEventSchema = z.object({
+  executionId: z.string().trim().min(2).max(100),
+  parentEventId: z.string().trim().nullable().optional().default(null),
+  agentName: z.string().trim().min(1).max(120),
+  eventType: z.enum([
+    'user_request',
+    'agent_start',
+    'tool_call',
+    'tool_result',
+    'agent_handoff',
+    'agent_decision',
+    'verification_check',
+    'final_response',
+    'error',
+  ]),
+  label: z.string().trim().min(1).max(140),
+  inputPayload: z.record(z.string(), z.unknown()).optional().default({}),
+  outputPayload: z.record(z.string(), z.unknown()).optional().default({}),
+  metadata: z.record(z.string(), z.unknown()).optional().default({}),
+  status: z.enum(['success', 'failed', 'warning']).optional().default('success'),
+  durationMs: z.number().int().min(0).max(600000).optional().default(0),
+});
+
+const updateAnomalySchema = z.object({
+  status: z.enum(['open', 'investigating', 'acknowledged']),
+  resolutionNotes: z.string().trim().max(500).optional(),
+});
+
+const demoRunSchema = z.object({
+  prompt: z.string().trim().min(3).max(1000),
+  workflowId: z.string().trim().optional(),
+  injectTamper: z.boolean().optional().default(false),
+});
+
+const tamperDemoSchema = z.object({
+  eventId: z.string().trim().optional(),
+  note: z.string().trim().max(240).optional(),
+});
+
+const createApiKeySchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  roleScope: z.enum(['ingest', 'read', 'admin']).optional().default('ingest'),
+});
+
+const updateSettingsSchema = z.object({
+  displayName: z.string().trim().min(1).max(80).optional(),
+  orgName: z.string().trim().min(1).max(120).optional(),
+  notificationPrefs: z
+    .object({
+      emailCritical: z.boolean(),
+      emailTampering: z.boolean(),
+      webhookEnabled: z.boolean(),
+      webhookUrl: z.string().trim().max(300),
+      digestCadence: z.enum(['realtime', 'hourly', 'daily']),
+    })
+    .optional(),
+  securityPrefs: z
+    .object({
+      autoVerifyOnComplete: z.boolean(),
+      strictAgentAllowlist: z.boolean(),
+      requireSignedIngestion: z.boolean(),
+      retentionDays: z.number().int().min(7).max(3650),
+    })
+    .optional(),
+  projectConfig: z
+    .object({
+      projectName: z.string().trim().min(2).max(80),
+      environment: z.enum(['development', 'staging', 'production']),
+      defaultHashAlgorithm: z.string().trim().min(3).max(32),
+      allowedTools: z.array(z.string().trim().min(1).max(60)).max(30),
+    })
+    .optional(),
+});
+
+export function createApiRouter(broadcast: WsBroadcaster): Router {
+  const router = Router();
+
+  // Lazily ensure demonstration dataset exists on first API request (never crashes startup)
+  let seedPromise: Promise<void> | null = null;
+  router.use(async (_req, _res, next) => {
+    try {
+      if (!seedPromise) {
+        seedPromise = ensureDemoDataSeeded().catch((err) => {
+          seedPromise = null;
+          throw err;
+        });
+      }
+      await seedPromise;
+      next();
+    } catch (err) {
+      console.error('Database initialization error:', err);
+      next();
+    }
+  });
+
+  // Helper to hydrate ExecutionSummary records
+  async function loadExecutionSummaries(filterWorkflowDbId?: number): Promise<ExecutionSummary[]> {
+    const wfRows = await db.select().from(workflows);
+    const wfMap = new Map(wfRows.map((w) => [w.id, w]));
+
+    const execQuery = filterWorkflowDbId
+      ? db
+          .select()
+          .from(executions)
+          .where(eq(executions.workflowId, filterWorkflowDbId))
+          .orderBy(desc(executions.startedAt))
+      : db.select().from(executions).orderBy(desc(executions.startedAt));
+
+    const execRows = await execQuery;
+    const allEvents = await db
+      .select({
+        executionId: executionEvents.executionId,
+        agentName: executionEvents.agentName,
+        eventType: executionEvents.eventType,
+      })
+      .from(executionEvents);
+
+    const agentSets = new Map<number, Set<string>>();
+    const toolCounts = new Map<number, number>();
+
+    for (const ev of allEvents) {
+      if (!agentSets.has(ev.executionId)) {
+        agentSets.set(ev.executionId, new Set());
+      }
+      if (ev.agentName !== 'User Request' && ev.agentName !== 'System Output') {
+        agentSets.get(ev.executionId)!.add(ev.agentName);
+      }
+      if (ev.eventType === 'tool_call') {
+        toolCounts.set(ev.executionId, (toolCounts.get(ev.executionId) ?? 0) + 1);
+      }
+    }
+
+    return execRows.map((row) => {
+      const wf = wfMap.get(row.workflowId);
+      const agentsList = Array.from(agentSets.get(row.id) ?? []);
+      return {
+        id: row.id,
+        executionId: row.executionId,
+        workflowDbId: row.workflowId,
+        workflowId: wf?.workflowId ?? 'unknown',
+        workflowName: wf?.name ?? 'Unknown Workflow',
+        prompt: row.prompt,
+        finalResponse: row.finalResponse,
+        status: row.status as ExecutionSummary['status'],
+        integrityStatus: row.integrityStatus as ExecutionSummary['integrityStatus'],
+        startedAt: row.startedAt.toISOString(),
+        endedAt: row.endedAt ? row.endedAt.toISOString() : null,
+        durationMs: row.durationMs,
+        totalEvents: row.totalEvents,
+        isDemo: row.isDemo,
+        triggeredBy: row.triggeredBy,
+        agentCount: agentsList.length,
+        toolCount: toolCounts.get(row.id) ?? 0,
+        agents: agentsList,
+      };
+    });
+  }
+
+  // Health
+  router.get('/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'proofflow-api', version: 'v1' });
+  });
+
+  // OVERVIEW
+  router.get('/overview', async (_req, res) => {
+    try {
+      const [wfCountRow] = await db.select({ count: sql<number>`count(*)::int` }).from(workflows);
+      const [evCountRow] = await db.select({ count: sql<number>`count(*)::int` }).from(executionEvents);
+      const summaries = await loadExecutionSummaries();
+      const anomalyRows = await db.select().from(anomalies).orderBy(desc(anomalies.detectedAt));
+      const toolRows = await db.select().from(toolInvocations);
+      const eventRows = await db
+        .select({
+          agentName: executionEvents.agentName,
+          durationMs: executionEvents.durationMs,
+        })
+        .from(executionEvents);
+
+      const successfulExecutions = summaries.filter((e) => e.status === 'success').length;
+      const failedExecutions = summaries.filter((e) => e.status === 'failed').length;
+      const verifiedExecutions = summaries.filter((e) => e.integrityStatus === 'verified').length;
+      const tamperedExecutions = summaries.filter((e) => e.integrityStatus === 'tampered').length;
+      const integrityVerificationRate =
+        summaries.length > 0 ? Math.round((verifiedExecutions / summaries.length) * 1000) / 10 : 100;
+
+      // Activity series grouped by day (last 7 buckets)
+      const buckets = new Map<string, { label: string; total: number; success: number; failed: number; events: number }>();
+      for (const e of [...summaries].reverse()) {
+        const dt = new Date(e.startedAt);
+        const key = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}-${dt.getUTCDate()}`;
+        const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+        if (!buckets.has(key)) {
+          buckets.set(key, { label, total: 0, success: 0, failed: 0, events: 0 });
+        }
+        const b = buckets.get(key)!;
+        b.total += 1;
+        b.events += e.totalEvents;
+        if (e.status === 'success') b.success += 1;
+        if (e.status === 'failed') b.failed += 1;
+      }
+
+      // Agent activity distribution
+      const agentStats = new Map<string, { events: number; totalMs: number }>();
+      for (const ev of eventRows) {
+        if (ev.agentName === 'User Request' || ev.agentName === 'System Output') continue;
+        const curr = agentStats.get(ev.agentName) ?? { events: 0, totalMs: 0 };
+        curr.events += 1;
+        curr.totalMs += ev.durationMs;
+        agentStats.set(ev.agentName, curr);
+      }
+
+      const agentDistribution = Array.from(agentStats.entries())
+        .map(([name, s]) => ({
+          name,
+          events: s.events,
+          avgDurationMs: s.events > 0 ? Math.round(s.totalMs / s.events) : 0,
+        }))
+        .sort((a, b) => b.events - a.events);
+
+      // Tool usage statistics
+      const toolMap = new Map<
+        string,
+        { total: number; success: number; failed: number; totalMs: number; callers: Set<string> }
+      >();
+      for (const inv of toolRows) {
+        const entry = toolMap.get(inv.toolName) ?? {
+          total: 0,
+          success: 0,
+          failed: 0,
+          totalMs: 0,
+          callers: new Set<string>(),
+        };
+        entry.total += 1;
+        if (inv.status === 'success') entry.success += 1;
+        else entry.failed += 1;
+        entry.totalMs += inv.durationMs;
+        entry.callers.add(inv.callingAgent);
+        toolMap.set(inv.toolName, entry);
+      }
+
+      const toolStats: ToolStatDTO[] = Array.from(toolMap.entries())
+        .map(([toolName, s]) => ({
+          toolName,
+          totalCalls: s.total,
+          successCount: s.success,
+          failedCount: s.failed,
+          avgDurationMs: s.total > 0 ? Math.round(s.totalMs / s.total) : 0,
+          successRate: s.total > 0 ? Math.round((s.success / s.total) * 1000) / 10 : 100,
+          callers: Array.from(s.callers),
+        }))
+        .sort((a, b) => b.totalCalls - a.totalCalls);
+
+      const recentAnomalies: AnomalyDTO[] = anomalyRows.slice(0, 6).map((a) => ({
+        alertId: a.alertId,
+        executionRef: a.executionRef,
+        eventId: a.eventId,
+        anomalyType: a.anomalyType,
+        severity: a.severity as AnomalyDTO['severity'],
+        description: a.description,
+        detectionReason: a.detectionReason,
+        status: a.status as AnomalyDTO['status'],
+        detectedAt: a.detectedAt.toISOString(),
+        acknowledgedBy: a.acknowledgedBy,
+        acknowledgedAt: a.acknowledgedAt ? a.acknowledgedAt.toISOString() : null,
+        resolutionNotes: a.resolutionNotes,
+      }));
+
+      res.json({
+        totalWorkflows: wfCountRow.count,
+        totalExecutions: summaries.length,
+        successfulExecutions,
+        failedExecutions,
+        recordedEvents: evCountRow.count,
+        integrityVerificationRate,
+        verifiedExecutions,
+        tamperedExecutions,
+        detectedAnomalies: anomalyRows.length,
+        openCriticalAnomalies: anomalyRows.filter(
+          (a) => a.status !== 'acknowledged' && (a.severity === 'critical' || a.severity === 'high'),
+        ).length,
+        activitySeries: Array.from(buckets.values()),
+        agentDistribution,
+        toolStats,
+        recentExecutions: summaries.slice(0, 8),
+        recentAnomalies,
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load overview metrics.');
+    }
+  });
+
+  // WORKFLOWS
+  router.get('/workflows', async (_req, res) => {
+    try {
+      const wfRows = await db.select().from(workflows).orderBy(desc(workflows.createdAt));
+      const execRows = await db.select().from(executions).orderBy(desc(executions.startedAt));
+
+      const data: WorkflowSummary[] = wfRows.map((wf) => {
+        const wfExecs = execRows.filter((e) => e.workflowId === wf.id);
+        return {
+          id: wf.id,
+          workflowId: wf.workflowId,
+          name: wf.name,
+          description: wf.description,
+          status: wf.status,
+          isDemo: wf.isDemo,
+          tags: wf.tags ?? [],
+          createdAt: wf.createdAt.toISOString(),
+          updatedAt: wf.updatedAt.toISOString(),
+          executionCount: wfExecs.length,
+          successCount: wfExecs.filter((e) => e.status === 'success').length,
+          failedCount: wfExecs.filter((e) => e.status === 'failed').length,
+          lastExecutionAt: wfExecs[0]?.startedAt.toISOString() ?? null,
+          lastExecutionId: wfExecs[0]?.executionId ?? null,
+        };
+      });
+
+      res.json({ workflows: data });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load workflows.');
+    }
+  });
+
+  router.post('/workflows', optionalAuth, async (req: AuthRequest, res) => {
+    const parsed = createWorkflowSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid workflow input.', issues: parsed.error.issues });
+      return;
+    }
+
+    try {
+      let ownerId: number | null = null;
+      if (req.user) {
+        const userRow = await getOrCreateUserFromToken(req.user);
+        ownerId = userRow.id;
+      }
+      const slug = parsed.data.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 28);
+      const workflowId = `wf-${slug || 'custom'}-${crypto.randomBytes(2).toString('hex')}`;
+
+      const [created] = await db
+        .insert(workflows)
+        .values({
+          workflowId,
+          name: parsed.data.name,
+          description: parsed.data.description,
+          status: parsed.data.status,
+          tags: parsed.data.tags,
+          ownerId,
+          isDemo: false,
+        })
+        .returning();
+
+      broadcast('workflow_created', { workflowId: created.workflowId, name: created.name });
+      res.status(201).json({
+        workflow: {
+          ...created,
+          createdAt: created.createdAt.toISOString(),
+          updatedAt: created.updatedAt.toISOString(),
+          executionCount: 0,
+          successCount: 0,
+          failedCount: 0,
+          lastExecutionAt: null,
+          lastExecutionId: null,
+        },
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to create workflow.');
+    }
+  });
+
+  router.get('/workflows/:id', async (req, res) => {
+    try {
+      const idParam = String(req.params.id);
+      const [wf] = await db.select().from(workflows).where(eq(workflows.workflowId, idParam));
+      if (!wf) {
+        res.status(404).json({ error: 'Workflow not found.' });
+        return;
+      }
+      const wfExecutions = await loadExecutionSummaries(wf.id);
+      res.json({
+        workflow: {
+          ...wf,
+          createdAt: wf.createdAt.toISOString(),
+          updatedAt: wf.updatedAt.toISOString(),
+          executionCount: wfExecutions.length,
+          successCount: wfExecutions.filter((e) => e.status === 'success').length,
+          failedCount: wfExecutions.filter((e) => e.status === 'failed').length,
+          lastExecutionAt: wfExecutions[0]?.startedAt ?? null,
+          lastExecutionId: wfExecutions[0]?.executionId ?? null,
+        },
+        executions: wfExecutions,
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load workflow details.');
+    }
+  });
+
+  // EXECUTIONS
+  router.get('/executions', async (_req, res) => {
+    try {
+      const list = await loadExecutionSummaries();
+      res.json({ executions: list });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load executions.');
+    }
+  });
+
+  router.post('/executions', requireAuthOrApiKey, async (req: AuthRequest, res) => {
+    const parsed = createExecutionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid execution request.', issues: parsed.error.issues });
+      return;
+    }
+
+    try {
+      const [wf] = await db
+        .select()
+        .from(workflows)
+        .where(eq(workflows.workflowId, parsed.data.workflowId));
+      if (!wf) {
+        res.status(404).json({ error: 'Workflow not found.' });
+        return;
+      }
+      const executionId = `exec-${crypto.randomBytes(4).toString('hex')}`;
+      const [created] = await db
+        .insert(executions)
+        .values({
+          executionId,
+          workflowId: wf.id,
+          prompt: parsed.data.prompt,
+          status: 'running',
+          integrityStatus: 'unverified',
+          isDemo: false,
+          triggeredBy: req.actorLabel ?? 'sdk-client',
+        })
+        .returning();
+
+      broadcast('execution_started', { executionId: created.executionId, workflowId: wf.workflowId });
+      res.status(201).json({
+        execution: {
+          executionId: created.executionId,
+          workflowId: wf.workflowId,
+          status: created.status,
+          startedAt: created.startedAt.toISOString(),
+        },
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to create execution.');
+    }
+  });
+
+  router.get('/executions/:id', async (req, res) => {
+    try {
+      const idParam = String(req.params.id);
+      const list = await loadExecutionSummaries();
+      const found = list.find((e) => e.executionId === idParam);
+      if (!found) {
+        res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+      const latestChecks = await db
+        .select()
+        .from(integrityChecks)
+        .where(eq(integrityChecks.executionId, found.id))
+        .orderBy(desc(integrityChecks.checkedAt))
+        .limit(5);
+
+      res.json({
+        execution: found,
+        integrityChecks: latestChecks.map((c) => ({
+          checkId: c.checkId,
+          executionId: found.executionId,
+          status: c.status,
+          totalEventsChecked: c.totalEventsChecked,
+          validEventsCount: c.validEventsCount,
+          firstBrokenEventId: c.firstBrokenEventId,
+          affectedEventIds: c.affectedEventIds,
+          details: c.details,
+          summary: c.summary,
+          checkedBy: c.checkedBy,
+          checkedAt: c.checkedAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load execution.');
+    }
+  });
+
+  // EVENTS INGESTION (API key or Firebase auth required!)
+  router.post('/events', requireAuthOrApiKey, async (req: AuthRequest, res) => {
+    const parsed = createEventSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid event payload.', issues: parsed.error.issues });
+      return;
+    }
+
+    try {
+      const [execRow] = await db
+        .select()
+        .from(executions)
+        .where(eq(executions.executionId, parsed.data.executionId));
+      if (!execRow) {
+        res.status(404).json({ error: 'Target execution not found.' });
+        return;
+      }
+
+      const existing = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.executionId, execRow.id))
+        .orderBy(asc(executionEvents.sequenceIndex));
+
+      const sequenceIndex = existing.length;
+      const prevHash = existing.length > 0 ? existing[existing.length - 1].eventHash : GENESIS_PREV_HASH;
+      const eventId = `evt-${execRow.executionId.slice(-6)}-${String(sequenceIndex + 1).padStart(2, '0')}`;
+      const eventTimestamp = new Date().toISOString();
+
+      const eventHash = computeEventHash({
+        eventId,
+        executionRef: execRow.executionId,
+        sequenceIndex,
+        parentEventId: parsed.data.parentEventId,
+        agentName: parsed.data.agentName,
+        eventType: parsed.data.eventType,
+        label: parsed.data.label,
+        inputPayload: parsed.data.inputPayload,
+        outputPayload: parsed.data.outputPayload,
+        metadata: parsed.data.metadata,
+        status: parsed.data.status,
+        eventTimestamp,
+        prevHash,
+      });
+
+      await db.insert(executionEvents).values({
+        eventId,
+        executionId: execRow.id,
+        sequenceIndex,
+        parentEventId: parsed.data.parentEventId,
+        agentName: parsed.data.agentName,
+        eventType: parsed.data.eventType,
+        label: parsed.data.label,
+        inputPayload: parsed.data.inputPayload,
+        outputPayload: parsed.data.outputPayload,
+        metadata: parsed.data.metadata,
+        status: parsed.data.status,
+        durationMs: parsed.data.durationMs,
+        eventTimestamp,
+        prevHash,
+        eventHash,
+      });
+
+      if (parsed.data.eventType === 'tool_call') {
+        const toolName =
+          typeof parsed.data.metadata.tool === 'string'
+            ? parsed.data.metadata.tool
+            : parsed.data.label;
+        await db.insert(toolInvocations).values({
+          invocationId: `inv-${crypto.randomBytes(4).toString('hex')}`,
+          executionId: execRow.id,
+          eventId,
+          toolName,
+          callingAgent: parsed.data.agentName,
+          inputMetadata: parsed.data.inputPayload,
+          outputMetadata: parsed.data.outputPayload,
+          durationMs: parsed.data.durationMs,
+          status: parsed.data.status === 'failed' ? 'failed' : 'success',
+        });
+      }
+
+      const isFinal = parsed.data.eventType === 'final_response';
+      await db
+        .update(executions)
+        .set({
+          totalEvents: sequenceIndex + 1,
+          durationMs: execRow.durationMs + parsed.data.durationMs,
+          ...(isFinal
+            ? {
+                status: 'success',
+                endedAt: new Date(),
+                finalResponse:
+                  typeof parsed.data.outputPayload.summary === 'string'
+                    ? parsed.data.outputPayload.summary
+                    : 'Completed via SDK ingestion.',
+              }
+            : {}),
+        })
+        .where(eq(executions.id, execRow.id));
+
+      broadcast('execution_event', {
+        executionId: execRow.executionId,
+        eventId,
+        sequenceIndex,
+        label: parsed.data.label,
+        eventHash,
+      });
+
+      res.status(201).json({
+        event: {
+          eventId,
+          executionId: execRow.executionId,
+          sequenceIndex,
+          prevHash,
+          eventHash,
+          eventTimestamp,
+        },
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to ingest execution event.');
+    }
+  });
+
+  // EXECUTION EVENTS LIST
+  router.get('/executions/:id/events', async (req, res) => {
+    try {
+      const idParam = String(req.params.id);
+      const [execRow] = await db
+        .select()
+        .from(executions)
+        .where(eq(executions.executionId, idParam));
+      if (!execRow) {
+        res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+
+      const rows = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.executionId, execRow.id))
+        .orderBy(asc(executionEvents.sequenceIndex));
+
+      const events: ExecutionEventDTO[] = rows.map((ev) => ({
+        id: ev.id,
+        eventId: ev.eventId,
+        executionDbId: ev.executionId,
+        executionId: execRow.executionId,
+        sequenceIndex: ev.sequenceIndex,
+        parentEventId: ev.parentEventId,
+        agentId: ev.agentId,
+        agentName: ev.agentName,
+        eventType: ev.eventType,
+        label: ev.label,
+        inputPayload: ev.inputPayload,
+        outputPayload: ev.outputPayload,
+        metadata: ev.metadata,
+        status: ev.status,
+        durationMs: ev.durationMs,
+        eventTimestamp: ev.eventTimestamp,
+        prevHash: ev.prevHash,
+        eventHash: ev.eventHash,
+        isTamperedDemo: ev.isTamperedDemo,
+        hasBackup: Boolean(ev.originalBackup),
+      }));
+
+      res.json({ executionId: execRow.executionId, events });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load execution events.');
+    }
+  });
+
+  // EXECUTION PROVENANCE GRAPH (React Flow)
+  router.get('/executions/:id/graph', async (req, res) => {
+    try {
+      const idParam = String(req.params.id);
+      const [execRow] = await db
+        .select()
+        .from(executions)
+        .where(eq(executions.executionId, idParam));
+      if (!execRow) {
+        res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+
+      const rows = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.executionId, execRow.id))
+        .orderBy(asc(executionEvents.sequenceIndex));
+
+      const verification = verifyExecutionChain(
+        execRow.executionId,
+        rows.map((ev) => ({
+          eventId: ev.eventId,
+          executionRef: execRow.executionId,
+          sequenceIndex: ev.sequenceIndex,
+          parentEventId: ev.parentEventId,
+          agentName: ev.agentName,
+          eventType: ev.eventType,
+          label: ev.label,
+          inputPayload: ev.inputPayload,
+          outputPayload: ev.outputPayload,
+          metadata: ev.metadata,
+          status: ev.status,
+          eventTimestamp: ev.eventTimestamp,
+          prevHash: ev.prevHash,
+          eventHash: ev.eventHash,
+        })),
+      );
+
+      const detailMap = new Map(verification.details.map((d) => [d.eventId, d]));
+
+      const nodes: GraphNodeDTO[] = rows.map((ev, idx) => {
+        const d = detailMap.get(ev.eventId);
+        let integrityFlag: GraphNodeDTO['data']['integrityFlag'] = 'valid';
+        if (d) {
+          if (!d.digestValid) integrityFlag = 'tampered';
+          else if (!d.prevLinkValid || d.issue) integrityFlag = 'broken_link';
+        }
+        return {
+          id: ev.eventId,
+          type: 'proofflowNode',
+          position: { x: 260, y: idx * 126 },
+          data: {
+            event: {
+              id: ev.id,
+              eventId: ev.eventId,
+              executionDbId: ev.executionId,
+              executionId: execRow.executionId,
+              sequenceIndex: ev.sequenceIndex,
+              parentEventId: ev.parentEventId,
+              agentId: ev.agentId,
+              agentName: ev.agentName,
+              eventType: ev.eventType,
+              label: ev.label,
+              inputPayload: ev.inputPayload,
+              outputPayload: ev.outputPayload,
+              metadata: ev.metadata,
+              status: ev.status,
+              durationMs: ev.durationMs,
+              eventTimestamp: ev.eventTimestamp,
+              prevHash: ev.prevHash,
+              eventHash: ev.eventHash,
+              isTamperedDemo: ev.isTamperedDemo,
+              hasBackup: Boolean(ev.originalBackup),
+            },
+            integrityFlag,
+            nodeKind: getNodeKind(ev.eventType, ev.status),
+          },
+        };
+      });
+
+      const eventIds = new Set(rows.map((r) => r.eventId));
+      const edges: GraphEdgeDTO[] = [];
+      for (const ev of rows) {
+        if (ev.parentEventId && eventIds.has(ev.parentEventId)) {
+          const d = detailMap.get(ev.eventId);
+          const isBrokenLink = Boolean(d && (!d.prevLinkValid || !d.digestValid || d.issue));
+          edges.push({
+            id: `edge-${ev.parentEventId}-${ev.eventId}`,
+            source: ev.parentEventId,
+            target: ev.eventId,
+            type: 'smoothstep',
+            animated: !isBrokenLink,
+            data: { isBrokenLink },
+          });
+        }
+      }
+
+      res.json({
+        executionId: execRow.executionId,
+        nodes,
+        edges,
+        verificationStatus: verification.status,
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to build provenance graph.');
+    }
+  });
+
+  // CRYPTOGRAPHIC VERIFICATION
+  router.post('/executions/:id/verify', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const idParam = String(req.params.id);
+      const [execRow] = await db
+        .select()
+        .from(executions)
+        .where(eq(executions.executionId, idParam));
+      if (!execRow) {
+        res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+
+      const rows = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.executionId, execRow.id))
+        .orderBy(asc(executionEvents.sequenceIndex));
+
+      const verification = verifyExecutionChain(
+        execRow.executionId,
+        rows.map((ev) => ({
+          eventId: ev.eventId,
+          executionRef: execRow.executionId,
+          sequenceIndex: ev.sequenceIndex,
+          parentEventId: ev.parentEventId,
+          agentName: ev.agentName,
+          eventType: ev.eventType,
+          label: ev.label,
+          inputPayload: ev.inputPayload,
+          outputPayload: ev.outputPayload,
+          metadata: ev.metadata,
+          status: ev.status,
+          eventTimestamp: ev.eventTimestamp,
+          prevHash: ev.prevHash,
+          eventHash: ev.eventHash,
+        })),
+      );
+
+      await db
+        .update(executions)
+        .set({ integrityStatus: verification.status })
+        .where(eq(executions.id, execRow.id));
+
+      const checkId = `chk-${crypto.randomBytes(4).toString('hex')}`;
+      const [saved] = await db
+        .insert(integrityChecks)
+        .values({
+          checkId,
+          executionId: execRow.id,
+          status: verification.status,
+          totalEventsChecked: verification.totalEventsChecked,
+          validEventsCount: verification.validEventsCount,
+          firstBrokenEventId: verification.firstBrokenEventId,
+          affectedEventIds: verification.affectedEventIds,
+          details: verification.details,
+          summary: verification.summary,
+          checkedBy: req.actorLabel ?? 'console-verifier',
+        })
+        .returning();
+
+      // Record broken_hash_chain anomaly if tampered and no open one exists
+      if (verification.status === 'tampered' && verification.firstBrokenEventId) {
+        const existingAnomalies = await db
+          .select()
+          .from(anomalies)
+          .where(
+            and(
+              eq(anomalies.executionId, execRow.id),
+              eq(anomalies.anomalyType, 'broken_hash_chain'),
+              eq(anomalies.status, 'open'),
+            ),
+          );
+        if (existingAnomalies.length === 0) {
+          await db.insert(anomalies).values({
+            alertId: `alt-${crypto.randomBytes(4).toString('hex')}`,
+            executionId: execRow.id,
+            executionRef: execRow.executionId,
+            eventId: verification.firstBrokenEventId,
+            anomalyType: 'broken_hash_chain',
+            severity: 'critical',
+            description: `Cryptographic hash chain broken at event ${verification.firstBrokenEventId} in ${execRow.executionId}.`,
+            detectionReason:
+              'Rule PF-CRY-08: SHA-256 recomputed digest or previous-event hash link failed during manual verification.',
+            status: 'open',
+          });
+        }
+      }
+
+      broadcast('integrity_verified', {
+        executionId: execRow.executionId,
+        status: verification.status,
+        checkId: saved.checkId,
+      });
+
+      res.json({
+        report: {
+          checkId: saved.checkId,
+          executionId: execRow.executionId,
+          status: saved.status,
+          totalEventsChecked: saved.totalEventsChecked,
+          validEventsCount: saved.validEventsCount,
+          firstBrokenEventId: saved.firstBrokenEventId,
+          affectedEventIds: saved.affectedEventIds,
+          details: saved.details,
+          summary: saved.summary,
+          checkedBy: saved.checkedBy,
+          checkedAt: saved.checkedAt.toISOString(),
+        },
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to verify execution integrity.');
+    }
+  });
+
+  // INTERACTIVE TAMPER DEMONSTRATION
+  router.post('/executions/:id/tamper-demo', optionalAuth, async (req: AuthRequest, res) => {
+    const parsed = tamperDemoSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid tamper request.' });
+      return;
+    }
+
+    try {
+      const idParam = String(req.params.id);
+      const [execRow] = await db
+        .select()
+        .from(executions)
+        .where(eq(executions.executionId, idParam));
+      if (!execRow) {
+        res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+
+      const rows = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.executionId, execRow.id))
+        .orderBy(asc(executionEvents.sequenceIndex));
+
+      if (rows.length === 0) {
+        res.status(400).json({ error: 'Execution has no events to modify.' });
+        return;
+      }
+
+      const target =
+        rows.find((r) => r.eventId === parsed.data.eventId) ??
+        rows[Math.min(Math.floor(rows.length / 2), rows.length - 1)];
+
+      const backup = target.originalBackup ?? {
+        outputPayload: target.outputPayload,
+        status: target.status,
+        label: target.label,
+      };
+
+      const tamperedOutput = {
+        ...target.outputPayload,
+        tampered_field:
+          parsed.data.note ||
+          '[SIMULATED TAMPER] Unauthorized post-execution edit injected for ProofFlow verification demo.',
+        tampered_at: new Date().toISOString(),
+      };
+
+      await db
+        .update(executionEvents)
+        .set({
+          outputPayload: tamperedOutput,
+          originalBackup: backup,
+          isTamperedDemo: true,
+        })
+        .where(eq(executionEvents.id, target.id));
+
+      // Mark execution as unverified so user explicitly clicks VERIFY EXECUTION to detect it!
+      await db
+        .update(executions)
+        .set({ integrityStatus: 'unverified' })
+        .where(eq(executions.id, execRow.id));
+
+      broadcast('execution_tampered_demo', {
+        executionId: execRow.executionId,
+        eventId: target.eventId,
+      });
+
+      res.json({
+        executionId: execRow.executionId,
+        modifiedEventId: target.eventId,
+        message: `Event ${target.eventId} was intentionally modified without recalculating its SHA-256 hash. Click "Verify Execution" to run detection.`,
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to simulate event tampering.');
+    }
+  });
+
+  // RESTORE ORIGINAL DEMO EVENT
+  router.post('/executions/:id/restore-demo', optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const idParam = String(req.params.id);
+      const [execRow] = await db
+        .select()
+        .from(executions)
+        .where(eq(executions.executionId, idParam));
+      if (!execRow) {
+        res.status(404).json({ error: 'Execution not found.' });
+        return;
+      }
+
+      const rows = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.executionId, execRow.id));
+
+      let restoredCount = 0;
+      for (const row of rows) {
+        if (row.originalBackup) {
+          const backup = row.originalBackup as {
+            outputPayload?: Record<string, unknown>;
+            status?: string;
+            label?: string;
+          };
+          await db
+            .update(executionEvents)
+            .set({
+              outputPayload: backup.outputPayload ?? row.outputPayload,
+              status: backup.status ?? row.status,
+              label: backup.label ?? row.label,
+              originalBackup: null,
+              isTamperedDemo: false,
+            })
+            .where(eq(executionEvents.id, row.id));
+          restoredCount += 1;
+        }
+      }
+
+      // Auto-acknowledge open broken_hash_chain alerts for this restored demo trace
+      if (restoredCount > 0) {
+        await db
+          .update(executions)
+          .set({ integrityStatus: 'unverified' })
+          .where(eq(executions.id, execRow.id));
+        await db
+          .update(anomalies)
+          .set({
+            status: 'acknowledged',
+            acknowledgedBy: req.actorLabel ?? 'demo-restore',
+            acknowledgedAt: new Date(),
+            resolutionNotes: 'Original event payload restored from demo backup; re-verify chain.',
+          })
+          .where(
+            and(
+              eq(anomalies.executionId, execRow.id),
+              eq(anomalies.anomalyType, 'broken_hash_chain'),
+              eq(anomalies.status, 'open'),
+            ),
+          );
+      }
+
+      res.json({
+        executionId: execRow.executionId,
+        restoredCount,
+        message:
+          restoredCount > 0
+            ? `Restored ${restoredCount} modified event(s). Click "Verify Execution" to re-check the chain.`
+            : 'No modified demo events found to restore.',
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to restore demo event.');
+    }
+  });
+
+  // RUN LIVE 3-AGENT DEMONSTRATION
+  router.post('/demo/run', optionalAuth, async (req: AuthRequest, res) => {
+    const parsed = demoRunSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please provide a valid research prompt (3–1000 characters).' });
+      return;
+    }
+
+    try {
+      const result = await runLiveResearchDemo({
+        prompt: parsed.data.prompt,
+        workflowId: parsed.data.workflowId,
+        injectTamper: parsed.data.injectTamper,
+        triggeredBy: req.actorLabel ?? 'interactive-demo',
+        broadcast,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      safeDbError(res, err, 'Failed to run research assistant demonstration.');
+    }
+  });
+
+  // AGENTS + DEPENDENCIES
+  router.get('/agents', async (_req, res) => {
+    try {
+      const regAgents = await db.select().from(agents);
+      const events = await db
+        .select()
+        .from(executionEvents)
+        .orderBy(asc(executionEvents.executionId), asc(executionEvents.sequenceIndex));
+
+      const regMap = new Map(regAgents.map((a) => [a.name.toLowerCase(), a]));
+      const statsMap = new Map<
+        string,
+        {
+          agentId: string;
+          name: string;
+          agentType: string;
+          description: string;
+          modelHint: string;
+          isRegistered: boolean;
+          isDemo: boolean;
+          execIds: Set<number>;
+          events: number;
+          success: number;
+          failed: number;
+          totalMs: number;
+          lastActivityAt: string | null;
+          toolsUsed: Set<string>;
+        }
+      >();
+
+      for (const a of regAgents) {
+        statsMap.set(a.name.toLowerCase(), {
+          agentId: a.agentId,
+          name: a.name,
+          agentType: a.agentType,
+          description: a.description,
+          modelHint: a.modelHint,
+          isRegistered: a.isRegistered,
+          isDemo: a.isDemo,
+          execIds: new Set(),
+          events: 0,
+          success: 0,
+          failed: 0,
+          totalMs: 0,
+          lastActivityAt: null,
+          toolsUsed: new Set(),
+        });
+      }
+
+      const handoffCounts = new Map<string, number>();
+      const eventById = new Map<string, string>();
+
+      for (const ev of events) {
+        eventById.set(ev.eventId, ev.agentName);
+        if (ev.agentName === 'User Request' || ev.agentName === 'System Output') continue;
+
+        const key = ev.agentName.toLowerCase();
+        if (!statsMap.has(key)) {
+          statsMap.set(key, {
+            agentId: ev.agentId ?? `unreg-${key.replace(/[^a-z0-9]+/g, '-')}`,
+            name: ev.agentName,
+            agentType: 'unregistered',
+            description: 'Observed in execution logs without matching registry entry.',
+            modelHint: 'unknown',
+            isRegistered: regMap.has(key),
+            isDemo: true,
+            execIds: new Set(),
+            events: 0,
+            success: 0,
+            failed: 0,
+            totalMs: 0,
+            lastActivityAt: null,
+            toolsUsed: new Set(),
+          });
+        }
+        const entry = statsMap.get(key)!;
+        entry.execIds.add(ev.executionId);
+        entry.events += 1;
+        if (ev.status === 'success') entry.success += 1;
+        else entry.failed += 1;
+        entry.totalMs += ev.durationMs;
+        if (!entry.lastActivityAt || ev.eventTimestamp > entry.lastActivityAt) {
+          entry.lastActivityAt = ev.eventTimestamp;
+        }
+        if (ev.eventType === 'tool_call') {
+          const tName = typeof ev.metadata.tool === 'string' ? ev.metadata.tool : ev.label;
+          entry.toolsUsed.add(tName);
+        }
+
+        if (ev.parentEventId) {
+          const parentAgent = eventById.get(ev.parentEventId);
+          if (parentAgent && parentAgent !== ev.agentName) {
+            const pairKey = `${parentAgent}|||${ev.agentName}`;
+            handoffCounts.set(pairKey, (handoffCounts.get(pairKey) ?? 0) + 1);
+          }
+        }
+      }
+
+      const agentsList: AgentStatsDTO[] = Array.from(statsMap.values()).map((s) => ({
+        agentId: s.agentId,
+        name: s.name,
+        agentType: s.agentType,
+        description: s.description,
+        modelHint: s.modelHint,
+        isRegistered: s.isRegistered,
+        isDemo: s.isDemo,
+        executionCount: s.execIds.size,
+        eventCount: s.events,
+        successRate: s.events > 0 ? Math.round((s.success / s.events) * 1000) / 10 : 100,
+        failureRate: s.events > 0 ? Math.round((s.failed / s.events) * 1000) / 10 : 0,
+        avgDurationMs: s.events > 0 ? Math.round(s.totalMs / s.events) : 0,
+        lastActivityAt: s.lastActivityAt,
+        toolsUsed: Array.from(s.toolsUsed),
+      }));
+
+      const dependencies: AgentDependencyEdgeDTO[] = Array.from(handoffCounts.entries()).map(
+        ([k, count]) => {
+          const [source, target] = k.split('|||');
+          return { source, target, count };
+        },
+      );
+
+      res.json({ agents: agentsList, dependencies });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load agents.');
+    }
+  });
+
+  // TOOL ACTIVITY
+  router.get('/tools', async (_req, res) => {
+    try {
+      const invRows = await db.select().from(toolInvocations).orderBy(desc(toolInvocations.invokedAt));
+      const execRows = await db.select().from(executions);
+      const wfRows = await db.select().from(workflows);
+      const wfMap = new Map(wfRows.map((w) => [w.id, w.name]));
+      const execMap = new Map(execRows.map((e) => [e.id, e]));
+
+      const invocations: ToolInvocationDTO[] = invRows.map((inv) => {
+        const ex = execMap.get(inv.executionId);
+        return {
+          invocationId: inv.invocationId,
+          executionId: ex?.executionId ?? 'unknown',
+          workflowName: ex ? (wfMap.get(ex.workflowId) ?? 'Unknown') : 'Unknown',
+          eventId: inv.eventId,
+          toolName: inv.toolName,
+          callingAgent: inv.callingAgent,
+          inputMetadata: inv.inputMetadata,
+          outputMetadata: inv.outputMetadata,
+          durationMs: inv.durationMs,
+          status: inv.status,
+          invokedAt: inv.invokedAt.toISOString(),
+        };
+      });
+
+      const toolMap = new Map<
+        string,
+        { total: number; success: number; failed: number; totalMs: number; callers: Set<string> }
+      >();
+      for (const inv of invocations) {
+        const entry = toolMap.get(inv.toolName) ?? {
+          total: 0,
+          success: 0,
+          failed: 0,
+          totalMs: 0,
+          callers: new Set<string>(),
+        };
+        entry.total += 1;
+        if (inv.status === 'success') entry.success += 1;
+        else entry.failed += 1;
+        entry.totalMs += inv.durationMs;
+        entry.callers.add(inv.callingAgent);
+        toolMap.set(inv.toolName, entry);
+      }
+
+      const stats: ToolStatDTO[] = Array.from(toolMap.entries())
+        .map(([toolName, s]) => ({
+          toolName,
+          totalCalls: s.total,
+          successCount: s.success,
+          failedCount: s.failed,
+          avgDurationMs: s.total > 0 ? Math.round(s.totalMs / s.total) : 0,
+          successRate: s.total > 0 ? Math.round((s.success / s.total) * 1000) / 10 : 100,
+          callers: Array.from(s.callers),
+        }))
+        .sort((a, b) => b.totalCalls - a.totalCalls);
+
+      res.json({ invocations, stats });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load tool activity.');
+    }
+  });
+
+  // INTEGRITY HISTORY
+  router.get('/integrity/checks', async (_req, res) => {
+    try {
+      const checks = await db
+        .select()
+        .from(integrityChecks)
+        .orderBy(desc(integrityChecks.checkedAt))
+        .limit(40);
+      const execRows = await db.select().from(executions);
+      const execMap = new Map(execRows.map((e) => [e.id, e.executionId]));
+
+      res.json({
+        checks: checks.map((c) => ({
+          checkId: c.checkId,
+          executionId: execMap.get(c.executionId) ?? 'unknown',
+          status: c.status,
+          totalEventsChecked: c.totalEventsChecked,
+          validEventsCount: c.validEventsCount,
+          firstBrokenEventId: c.firstBrokenEventId,
+          affectedEventIds: c.affectedEventIds,
+          details: c.details,
+          summary: c.summary,
+          checkedBy: c.checkedBy,
+          checkedAt: c.checkedAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load integrity verification history.');
+    }
+  });
+
+  // ANOMALIES
+  router.get('/anomalies', async (_req, res) => {
+    try {
+      const rows = await db.select().from(anomalies).orderBy(desc(anomalies.detectedAt));
+      const data: AnomalyDTO[] = rows.map((a) => ({
+        alertId: a.alertId,
+        executionRef: a.executionRef,
+        eventId: a.eventId,
+        anomalyType: a.anomalyType,
+        severity: a.severity as AnomalyDTO['severity'],
+        description: a.description,
+        detectionReason: a.detectionReason,
+        status: a.status as AnomalyDTO['status'],
+        detectedAt: a.detectedAt.toISOString(),
+        acknowledgedBy: a.acknowledgedBy,
+        acknowledgedAt: a.acknowledgedAt ? a.acknowledgedAt.toISOString() : null,
+        resolutionNotes: a.resolutionNotes,
+      }));
+      res.json({ anomalies: data });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load anomalies.');
+    }
+  });
+
+  router.patch('/anomalies/:alertId', optionalAuth, async (req: AuthRequest, res) => {
+    const parsed = updateAnomalySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid anomaly update payload.' });
+      return;
+    }
+
+    try {
+      const alertId = String(req.params.alertId);
+      const [existing] = await db.select().from(anomalies).where(eq(anomalies.alertId, alertId));
+      if (!existing) {
+        res.status(404).json({ error: 'Anomaly alert not found.' });
+        return;
+      }
+
+      const [updated] = await db
+        .update(anomalies)
+        .set({
+          status: parsed.data.status,
+          resolutionNotes: parsed.data.resolutionNotes ?? existing.resolutionNotes,
+          acknowledgedBy:
+            parsed.data.status === 'acknowledged'
+              ? (req.actorLabel ?? 'console-operator')
+              : existing.acknowledgedBy,
+          acknowledgedAt:
+            parsed.data.status === 'acknowledged' ? new Date() : existing.acknowledgedAt,
+        })
+        .where(eq(anomalies.id, existing.id))
+        .returning();
+
+      broadcast('anomaly_updated', { alertId: updated.alertId, status: updated.status });
+
+      res.json({
+        anomaly: {
+          alertId: updated.alertId,
+          executionRef: updated.executionRef,
+          eventId: updated.eventId,
+          anomalyType: updated.anomalyType,
+          severity: updated.severity,
+          description: updated.description,
+          detectionReason: updated.detectionReason,
+          status: updated.status,
+          detectedAt: updated.detectedAt.toISOString(),
+          acknowledgedBy: updated.acknowledgedBy,
+          acknowledgedAt: updated.acknowledgedAt ? updated.acknowledgedAt.toISOString() : null,
+          resolutionNotes: updated.resolutionNotes,
+        },
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to update anomaly status.');
+    }
+  });
+
+  // AUTHENTICATED USER PROFILE & SETTINGS
+  router.get('/me', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const userRow = await getOrCreateUserFromToken(req.user!);
+      res.json({
+        user: {
+          uid: userRow.uid,
+          email: userRow.email,
+          displayName: userRow.displayName,
+          role: userRow.role,
+          orgName: userRow.orgName,
+          notificationPrefs: userRow.notificationPrefs,
+          securityPrefs: userRow.securityPrefs,
+          projectConfig: userRow.projectConfig,
+        },
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load user profile.');
+    }
+  });
+
+  router.patch('/settings', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = updateSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid settings update.', issues: parsed.error.issues });
+      return;
+    }
+
+    try {
+      const userRow = await getOrCreateUserFromToken(req.user!);
+      const [updated] = await db
+        .update(users)
+        .set({
+          displayName: parsed.data.displayName ?? userRow.displayName,
+          orgName: parsed.data.orgName ?? userRow.orgName,
+          notificationPrefs: parsed.data.notificationPrefs ?? userRow.notificationPrefs,
+          securityPrefs: parsed.data.securityPrefs ?? userRow.securityPrefs,
+          projectConfig: parsed.data.projectConfig ?? userRow.projectConfig,
+        })
+        .where(eq(users.id, userRow.id))
+        .returning();
+
+      res.json({
+        user: {
+          uid: updated.uid,
+          email: updated.email,
+          displayName: updated.displayName,
+          role: updated.role,
+          orgName: updated.orgName,
+          notificationPrefs: updated.notificationPrefs,
+          securityPrefs: updated.securityPrefs,
+          projectConfig: updated.projectConfig,
+        },
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to update settings.');
+    }
+  });
+
+  // API KEY MANAGEMENT (strictly requires Firebase Auth!)
+  router.get('/api-keys', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const userRow = await getOrCreateUserFromToken(req.user!);
+      const rows = await db
+        .select({
+          keyId: apiKeys.keyId,
+          name: apiKeys.name,
+          keyPrefix: apiKeys.keyPrefix,
+          roleScope: apiKeys.roleScope,
+          isActive: apiKeys.isActive,
+          lastUsedAt: apiKeys.lastUsedAt,
+          createdAt: apiKeys.createdAt,
+        })
+        .from(apiKeys)
+        .where(eq(apiKeys.userId, userRow.id))
+        .orderBy(desc(apiKeys.createdAt));
+
+      res.json({
+        apiKeys: rows.map((k) => ({
+          ...k,
+          lastUsedAt: k.lastUsedAt ? k.lastUsedAt.toISOString() : null,
+          createdAt: k.createdAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to load API keys.');
+    }
+  });
+
+  router.post('/api-keys', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = createApiKeySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid API key name or scope.' });
+      return;
+    }
+
+    try {
+      const userRow = await getOrCreateUserFromToken(req.user!);
+      const rawKey = `pf_${crypto.randomBytes(24).toString('base64url')}`;
+      const keyPrefix = `${rawKey.slice(0, 10)}...${rawKey.slice(-4)}`;
+      const keyHash = hashApiKey(rawKey);
+      const keyId = `key-${crypto.randomBytes(4).toString('hex')}`;
+
+      const [created] = await db
+        .insert(apiKeys)
+        .values({
+          keyId,
+          userId: userRow.id,
+          name: parsed.data.name,
+          keyPrefix,
+          keyHash,
+          roleScope: parsed.data.roleScope,
+          isActive: true,
+        })
+        .returning();
+
+      res.status(201).json({
+        apiKey: {
+          keyId: created.keyId,
+          name: created.name,
+          keyPrefix: created.keyPrefix,
+          roleScope: created.roleScope,
+          isActive: created.isActive,
+          lastUsedAt: null,
+          createdAt: created.createdAt.toISOString(),
+        },
+        // Returned once only — stored strictly as SHA-256 hash on the server
+        secretValue: rawKey,
+      });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to create API key.');
+    }
+  });
+
+  router.delete('/api-keys/:keyId', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const userRow = await getOrCreateUserFromToken(req.user!);
+      const keyId = String(req.params.keyId);
+      const [updated] = await db
+        .update(apiKeys)
+        .set({ isActive: false })
+        .where(and(eq(apiKeys.keyId, keyId), eq(apiKeys.userId, userRow.id)))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'API key not found.' });
+        return;
+      }
+      res.json({ revoked: true, keyId: updated.keyId });
+    } catch (err) {
+      safeDbError(res, err, 'Failed to revoke API key.');
+    }
+  });
+
+  return router;
+}

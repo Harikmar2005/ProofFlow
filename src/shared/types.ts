@@ -1,0 +1,254 @@
+export type NavSection =
+  | 'overview'
+  | 'workflows'
+  | 'inspector'
+  | 'agents'
+  | 'tools'
+  | 'integrity'
+  | 'anomalies'
+  | 'integration'
+  | 'settings';
+
+export type ExecutionStatus = 'running' | 'success' | 'failed';
+export type IntegrityStatus = 'verified' | 'tampered' | 'unverified';
+export type AnomalySeverity = 'critical' | 'high' | 'medium' | 'low' | 'informational';
+export type AnomalyStatus = 'open' | 'investigating' | 'acknowledged';
+
+export interface WorkflowSummary {
+  id: number;
+  workflowId: string;
+  name: string;
+  description: string;
+  status: string;
+  isDemo: boolean;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+  executionCount: number;
+  successCount: number;
+  failedCount: number;
+  lastExecutionAt: string | null;
+  lastExecutionId: string | null;
+}
+
+export interface ExecutionSummary {
+  id: number;
+  executionId: string;
+  workflowDbId: number;
+  workflowId: string;
+  workflowName: string;
+  prompt: string;
+  finalResponse: string | null;
+  status: ExecutionStatus;
+  integrityStatus: IntegrityStatus;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number;
+  totalEvents: number;
+  isDemo: boolean;
+  triggeredBy: string;
+  agentCount: number;
+  toolCount: number;
+  agents: string[];
+}
+
+export interface ExecutionEventDTO {
+  id: number;
+  eventId: string;
+  executionDbId: number;
+  executionId: string;
+  sequenceIndex: number;
+  parentEventId: string | null;
+  agentId: string | null;
+  agentName: string;
+  eventType: string;
+  label: string;
+  inputPayload: Record<string, unknown>;
+  outputPayload: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  status: string;
+  durationMs: number;
+  eventTimestamp: string;
+  prevHash: string;
+  eventHash: string;
+  isTamperedDemo: boolean;
+  hasBackup: boolean;
+}
+
+export interface GraphNodeDTO {
+  id: string;
+  type: string;
+  position: { x: number; y: number };
+  data: {
+    event: ExecutionEventDTO;
+    integrityFlag: 'valid' | 'tampered' | 'broken_link' | 'unverified';
+    nodeKind: 'user' | 'agent' | 'tool' | 'verification' | 'output' | 'error';
+  };
+}
+
+export interface GraphEdgeDTO {
+  id: string;
+  source: string;
+  target: string;
+  type?: string;
+  animated?: boolean;
+  label?: string;
+  data?: {
+    isBrokenLink: boolean;
+  };
+}
+
+export interface IntegrityEventDetail {
+  eventId: string;
+  sequenceIndex: number;
+  label: string;
+  storedPrevHash: string;
+  expectedPrevHash: string;
+  storedHash: string;
+  recomputedHash: string;
+  prevLinkValid: boolean;
+  digestValid: boolean;
+  parentValid: boolean;
+  issue: string | null;
+}
+
+export interface IntegrityCheckDTO {
+  checkId: string;
+  executionId: string;
+  status: 'verified' | 'tampered';
+  totalEventsChecked: number;
+  validEventsCount: number;
+  firstBrokenEventId: string | null;
+  affectedEventIds: string[];
+  details: IntegrityEventDetail[];
+  summary: string;
+  checkedBy: string;
+  checkedAt: string;
+}
+
+export interface AgentStatsDTO {
+  agentId: string;
+  name: string;
+  agentType: string;
+  description: string;
+  modelHint: string;
+  isRegistered: boolean;
+  isDemo: boolean;
+  executionCount: number;
+  eventCount: number;
+  successRate: number;
+  failureRate: number;
+  avgDurationMs: number;
+  lastActivityAt: string | null;
+  toolsUsed: string[];
+}
+
+export interface AgentDependencyEdgeDTO {
+  source: string;
+  target: string;
+  count: number;
+}
+
+export interface ToolInvocationDTO {
+  invocationId: string;
+  executionId: string;
+  workflowName: string;
+  eventId: string;
+  toolName: string;
+  callingAgent: string;
+  inputMetadata: Record<string, unknown>;
+  outputMetadata: Record<string, unknown>;
+  durationMs: number;
+  status: string;
+  invokedAt: string;
+}
+
+export interface ToolStatDTO {
+  toolName: string;
+  totalCalls: number;
+  successCount: number;
+  failedCount: number;
+  avgDurationMs: number;
+  successRate: number;
+  callers: string[];
+}
+
+export interface AnomalyDTO {
+  alertId: string;
+  executionRef: string | null;
+  eventId: string | null;
+  anomalyType: string;
+  severity: AnomalySeverity;
+  description: string;
+  detectionReason: string;
+  status: AnomalyStatus;
+  detectedAt: string;
+  acknowledgedBy: string | null;
+  acknowledgedAt: string | null;
+  resolutionNotes: string | null;
+}
+
+export interface OverviewStatsDTO {
+  totalWorkflows: number;
+  totalExecutions: number;
+  successfulExecutions: number;
+  failedExecutions: number;
+  recordedEvents: number;
+  integrityVerificationRate: number;
+  verifiedExecutions: number;
+  tamperedExecutions: number;
+  detectedAnomalies: number;
+  openCriticalAnomalies: number;
+  activitySeries: Array<{
+    label: string;
+    total: number;
+    success: number;
+    failed: number;
+    events: number;
+  }>;
+  agentDistribution: Array<{
+    name: string;
+    events: number;
+    avgDurationMs: number;
+  }>;
+  toolStats: ToolStatDTO[];
+  recentExecutions: ExecutionSummary[];
+  recentAnomalies: AnomalyDTO[];
+}
+
+export interface UserProfileDTO {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: string;
+  orgName: string;
+  notificationPrefs: {
+    emailCritical: boolean;
+    emailTampering: boolean;
+    webhookEnabled: boolean;
+    webhookUrl: string;
+    digestCadence: 'realtime' | 'hourly' | 'daily';
+  };
+  securityPrefs: {
+    autoVerifyOnComplete: boolean;
+    strictAgentAllowlist: boolean;
+    requireSignedIngestion: boolean;
+    retentionDays: number;
+  };
+  projectConfig: {
+    projectName: string;
+    environment: 'development' | 'staging' | 'production';
+    defaultHashAlgorithm: string;
+    allowedTools: string[];
+  };
+}
+
+export interface ApiKeyDTO {
+  keyId: string;
+  name: string;
+  keyPrefix: string;
+  roleScope: string;
+  isActive: boolean;
+  lastUsedAt: string | null;
+  createdAt: string;
+}

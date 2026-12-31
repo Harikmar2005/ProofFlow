@@ -1,0 +1,6 @@
+{
+  "name": "ProofFlow",
+  "description": "Verifiable AI workflow infrastructure for recording, reconstructing, and cryptographically verifying multi-agent execution histories.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
