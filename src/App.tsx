@@ -38,6 +38,7 @@ import type {
   WorkflowSummary,
 } from './shared/types.ts';
 import { apiFetch, auth, logOut, signInWithGoogle } from './lib/firebase.ts';
+import { buildWsUrl, parseJsonResponse } from './lib/api-response.ts';
 import { formatRelativeTime } from './lib/format.ts';
 import { BrandMark } from './components/BrandMark.tsx';
 import { RunDemoModal } from './components/RunDemoModal.tsx';
@@ -198,16 +199,26 @@ export default function App() {
         apiFetch('/api/v1/workflows'),
         apiFetch('/api/v1/executions'),
       ]);
-      const [ovData, wfData, exData] = await Promise.all([
-        ovRes.json(),
-        wfRes.json(),
-        exRes.json(),
-      ]);
-      if (!ovRes.ok) throw new Error(ovData.error || 'Failed to load ProofFlow overview.');
+      const ovData = await parseJsonResponse<OverviewStatsDTO>(
+        ovRes,
+        'Failed to load ProofFlow overview',
+      );
       setOverview(ovData);
-      if (wfRes.ok) setWorkflows(wfData.workflows ?? []);
+
+      if (wfRes.ok) {
+        const wfData = await parseJsonResponse<{ workflows?: WorkflowSummary[] }>(
+          wfRes,
+          'Failed to load workflows',
+        );
+        setWorkflows(wfData.workflows ?? []);
+      }
+
       if (exRes.ok) {
-        const list = (exData.executions ?? []) as ExecutionSummary[];
+        const exData = await parseJsonResponse<{ executions?: ExecutionSummary[] }>(
+          exRes,
+          'Failed to load executions',
+        );
+        const list = exData.executions ?? [];
         setExecutions(list);
         setSelectedExecutionId((curr) => {
           if (curr && list.some((e) => e.executionId === curr)) return curr;
@@ -342,15 +353,13 @@ export default function App() {
       if (cancelled) return;
       try {
         const ticketRes = await apiFetch('/api/v1/ws-ticket', { method: 'POST' });
-        if (!ticketRes.ok) throw new Error('Ticket request failed');
-        const ticketData = (await ticketRes.json()) as {
+        const ticketData = await parseJsonResponse<{
           ticket?: string;
           subprotocol?: string;
-        };
+        }>(ticketRes, 'WebSocket ticket request failed');
         if (cancelled || !ticketData.ticket) return;
 
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsUrl = `${protocol}//${window.location.host}/ws`;
+        const wsUrl = buildWsUrl('/ws');
         const subprotocol = ticketData.subprotocol || 'proofflow-v1';
 
         socket = new WebSocket(wsUrl, [subprotocol, `pf-ticket-${ticketData.ticket}`]);

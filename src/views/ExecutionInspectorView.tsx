@@ -33,6 +33,7 @@ import type {
   GraphNodeDTO,
 } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import {
   formatDateTime,
   formatDuration,
@@ -163,8 +164,10 @@ export function ExecutionInspectorView({
         const res = await apiFetch(
           `/api/v1/executions/${encodeURIComponent(activeExec!.executionId)}/graph`,
         );
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load execution graph.');
+        const data = await parseJsonResponse<{
+          nodes?: GraphNodeDTO[];
+          edges?: GraphEdgeDTO[];
+        }>(res, 'Failed to load execution graph');
         if (cancelled) return;
 
         const apiNodes = (data.nodes ?? []) as GraphNodeDTO[];

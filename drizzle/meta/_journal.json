@@ -8,6 +8,13 @@
       "when": 1798731400000,
       "tag": "0000_phase2b_crypto_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798735000000,
+      "tag": "0001_production_hardening",
+      "breakpoints": true
     }
   ]
 }

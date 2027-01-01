@@ -21,6 +21,7 @@ import type {
   PublicProofListItemDTO,
 } from '../shared/types.ts';
 import { apiFetch, authFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { copyToClipboard, formatDateTime, formatShortHash } from '../lib/format.ts';
 import { HashDisplay } from '../components/ui/HashDisplay.tsx';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog.tsx';
@@ -70,8 +71,10 @@ export function ProofPassportView({
         const res = await apiFetch(
           `/api/v1/executions/${encodeURIComponent(activeExec!.executionId)}/passport`,
         );
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load Proof Passport.');
+        const data = await parseJsonResponse<ProofPassportDTO>(
+          res,
+          'Failed to load Proof Passport',
+        );
         if (!cancelled) setPassport(data);
       } catch (err) {
         if (!cancelled) {
@@ -91,7 +94,10 @@ export function ProofPassportView({
     try {
       const res = await authFetch('/api/v1/public-proofs');
       if (res.ok) {
-        const data = await res.json();
+        const data = await parseJsonResponse<{ shares?: PublicProofListItemDTO[] }>(
+          res,
+          'Failed to load public proofs',
+        );
         setShares(data.shares ?? []);
       }
     } catch {
@@ -152,8 +158,10 @@ export function ProofPassportView({
         method: 'POST',
         body: JSON.stringify({ passport: parsed }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Passport verification failed.');
+      const data = await parseJsonResponse<{ result: ProofPassportVerifyResultDTO }>(
+        res,
+        'Passport verification failed',
+      );
       setVerifyResult(data.result);
     } catch (err) {
       setVerifyResult({
@@ -189,14 +197,13 @@ export function ProofPassportView({
           }),
         },
       );
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(
-          res.status === 401
-            ? 'Please sign in first to publish a public verification link.'
-            : data.error || 'Failed to publish public proof.',
-        );
+      if (res.status === 401) {
+        throw new Error('Please sign in first to publish a public verification link.');
       }
+      const data = await parseJsonResponse<{ share: { shareId: string } }>(
+        res,
+        'Failed to publish public proof',
+      );
       setShareTitle('');
       setFeedback(`Published public verification link: ${data.share.shareId}`);
       await loadShares();
@@ -216,8 +223,7 @@ export function ProofPassportView({
         `/api/v1/public-proofs/${encodeURIComponent(pendingRevoke.shareId)}/revoke`,
         { method: 'POST' },
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not revoke link.');
+      await parseJsonResponse(res, 'Could not revoke link');
       setFeedback(`Revoked public proof link ${pendingRevoke.shareId}.`);
       setPendingRevoke(null);
       await loadShares();

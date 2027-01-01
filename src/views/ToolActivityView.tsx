@@ -11,6 +11,7 @@ import {
 import { ChevronDown, ChevronRight, Loader2, Search, Wrench } from 'lucide-react';
 import type { ToolInvocationDTO, ToolStatDTO } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { formatDateTime, formatDuration } from '../lib/format.ts';
 import { ExecutionStatusText } from '../components/StatusIndicator.tsx';
 import { EmptyState, ErrorState } from '../components/ui/StatePanels.tsx';
@@ -38,8 +39,10 @@ export function ToolActivityView({ onInspectExecution, refreshToken }: ToolActiv
       setError(null);
       try {
         const res = await apiFetch('/api/v1/tools');
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load tool activity.');
+        const data = await parseJsonResponse<{
+          invocations?: ToolInvocationDTO[];
+          stats?: ToolStatDTO[];
+        }>(res, 'Failed to load tool activity');
         if (!cancelled) {
           setInvocations(data.invocations ?? []);
           setStats(data.stats ?? []);

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { IrysShowcaseDTO } from '../shared/types.ts';
 import { apiFetch, authFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { ErrorState } from '../components/ui/StatePanels.tsx';
 
 interface IrysShowcaseViewProps {
@@ -49,13 +50,18 @@ export function IrysShowcaseView({
       setLoading(true);
       try {
         const res = await apiFetch('/api/v1/irys/showcase');
-        const data = await res.json();
-        if (res.ok && !cancelled) {
+        const data = await parseJsonResponse<{ showcase?: IrysShowcaseDTO }>(
+          res,
+          'Unable to load Irys showcase metadata',
+        );
+        if (!cancelled && data.showcase) {
           setShowcase(data.showcase);
-          setLastExecutionId(data.showcase?.latestExecutionId ?? null);
+          setLastExecutionId(data.showcase.latestExecutionId ?? null);
         }
-      } catch {
-        if (!cancelled) setError('Unable to load Irys showcase metadata.');
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Unable to load Irys showcase metadata.');
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -76,14 +82,14 @@ export function IrysShowcaseView({
         method: 'POST',
         body: JSON.stringify({ topic: topic.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(
-          res.status === 401
-            ? 'Please sign in first to record a new Irys blackboard showcase execution.'
-            : data.error || 'Failed to run showcase.',
-        );
+      if (res.status === 401) {
+        throw new Error('Please sign in first to record a new Irys blackboard showcase execution.');
       }
+      const data = await parseJsonResponse<{
+        executionId: string;
+        eventCount: number;
+        adapterVersion: string;
+      }>(res, 'Failed to run showcase');
       setLastExecutionId(data.executionId);
       setFeedback(
         `Recorded ${data.eventCount} blackboard events in ${data.executionId} using local ${data.adapterVersion} (live Irys network not connected).`,

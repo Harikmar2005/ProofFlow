@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ExecutionSummary, TrustScoreDTO } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { ErrorState } from '../components/ui/StatePanels.tsx';
 
 interface TrustCenterViewProps {
@@ -47,8 +48,10 @@ export function TrustCenterView({
         const res = await apiFetch(
           `/api/v1/executions/${encodeURIComponent(activeExec!.executionId)}/trust-score`,
         );
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to compute Trust Score.');
+        const data = await parseJsonResponse<{ trustScore: TrustScoreDTO }>(
+          res,
+          'Failed to compute Trust Score',
+        );
         if (!cancelled) setScore(data.trustScore);
       } catch (err) {
         if (!cancelled) {

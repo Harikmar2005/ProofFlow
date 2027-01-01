@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { IncidentRecordDTO } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { copyToClipboard, formatDateTime } from '../lib/format.ts';
 import { SeverityText } from '../components/StatusIndicator.tsx';
 import { EmptyState, ErrorState } from '../components/ui/StatePanels.tsx';
@@ -39,9 +40,11 @@ export function IncidentInvestigationView({
     setError(null);
     try {
       const res = await apiFetch('/api/v1/investigations');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load incident investigations.');
-      const list = (data.incidents ?? []) as IncidentRecordDTO[];
+      const data = await parseJsonResponse<{ incidents?: IncidentRecordDTO[] }>(
+        res,
+        'Failed to load incident investigations',
+      );
+      const list = data.incidents ?? [];
       setIncidents(list);
       setSelectedId((curr) =>
         curr && list.some((i) => i.incidentId === curr) ? curr : (list[0]?.incidentId ?? null),

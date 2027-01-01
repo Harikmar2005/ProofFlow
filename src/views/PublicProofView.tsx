@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { PublicProofSnapshotDTO } from '../shared/types.ts';
 import { formatDateTime } from '../lib/format.ts';
+import { buildApiUrl, isJsonContentType, parseJsonResponse } from '../lib/api-response.ts';
 import { BrandMark } from '../components/BrandMark.tsx';
 import { HashDisplay } from '../components/ui/HashDisplay.tsx';
 
@@ -29,12 +30,16 @@ export function PublicProofView({ shareId, onBack }: PublicProofViewProps) {
       setError(null);
       setRevoked(false);
       try {
-        const res = await fetch(`/api/v1/public/proof/${encodeURIComponent(shareId)}`);
-        const data = await res.json();
-        if (!res.ok) {
-          if (data?.isRevoked) setRevoked(true);
-          throw new Error(data.error || 'Public proof not found.');
+        const res = await fetch(buildApiUrl(`/api/v1/public/proof/${encodeURIComponent(shareId)}`));
+        if (!res.ok && isJsonContentType(res.headers.get('content-type'))) {
+          const errData = (await res.json().catch(() => null)) as { isRevoked?: boolean; error?: string } | null;
+          if (errData?.isRevoked) setRevoked(true);
+          throw new Error(errData?.error || 'Public proof not found.');
         }
+        const data = await parseJsonResponse<{ publicProof: PublicProofSnapshotDTO }>(
+          res,
+          'Public proof not found',
+        );
         if (!cancelled) setProof(data.publicProof);
       } catch (err) {
         if (!cancelled) {

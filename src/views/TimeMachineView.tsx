@@ -35,6 +35,7 @@ import type {
   IntegrityCheckDTO,
 } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import {
   formatDateTime,
   formatDuration,
@@ -180,18 +181,27 @@ export function TimeMachineView({
             method: 'POST',
           }),
         ]);
-        const [evData, grData, verData] = await Promise.all([
-          evRes.json(),
-          grRes.json(),
-          verRes.json(),
-        ]);
-        if (!evRes.ok) throw new Error(evData.error || 'Failed to load execution history.');
+        const evData = await parseJsonResponse<{ events?: ExecutionEventDTO[] }>(
+          evRes,
+          'Failed to load execution history',
+        );
+        const grData = grRes.ok
+          ? await parseJsonResponse<{ nodes?: GraphNodeDTO[]; edges?: GraphEdgeDTO[] }>(
+              grRes,
+              'Failed to load execution graph',
+            )
+          : { nodes: [], edges: [] };
+        const verData = verRes.ok
+          ? await parseJsonResponse<{ report?: IntegrityCheckDTO }>(
+              verRes,
+              'Failed to verify execution integrity',
+            )
+          : null;
         if (cancelled) return;
         setEvents(evData.events ?? []);
         setGraphNodes(grData.nodes ?? []);
         setGraphEdges(grData.edges ?? []);
-        if (verRes.ok && verData.report) setVerification(verData.report);
-        else setVerification(null);
+        setVerification(verData?.report ?? null);
         setCursor(0);
       } catch (err) {
         if (!cancelled) {

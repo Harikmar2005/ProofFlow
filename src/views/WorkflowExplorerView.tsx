@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { ExecutionSummary, WorkflowSummary } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { formatDateTime, formatDuration, formatRelativeTime } from '../lib/format.ts';
 import { ExecutionStatusText, IntegrityStatusText } from '../components/StatusIndicator.tsx';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/ui/StatePanels.tsx';
@@ -112,10 +113,10 @@ export function WorkflowExplorerView({
     setWorkflowExecutions([]);
     try {
       const res = await apiFetch(`/api/v1/workflows/${encodeURIComponent(wf.workflowId)}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `Failed to load workflow history (HTTP ${res.status}).`);
-      }
+      const data = await parseJsonResponse<{ executions?: ExecutionSummary[] }>(
+        res,
+        'Failed to load workflow history',
+      );
       setWorkflowExecutions(data.executions ?? []);
     } catch (err) {
       setDetailError(
@@ -145,10 +146,7 @@ export function WorkflowExplorerView({
           tags,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to create workflow.');
-      }
+      await parseJsonResponse(res, 'Failed to create workflow');
       setNewName('');
       setNewDescription('');
       setNewTags('');

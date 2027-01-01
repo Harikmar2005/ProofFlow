@@ -48,6 +48,7 @@ import { BrandMark } from '../components/BrandMark.tsx';
 import { HashDisplay } from '../components/ui/HashDisplay.tsx';
 import { ThemeSwitcher } from '../components/ui/ThemeSwitcher.tsx';
 import { copyToClipboard, formatDuration, formatShortHash } from '../lib/format.ts';
+import { buildApiUrl, parseJsonResponse } from '../lib/api-response.ts';
 import { useChartTheme } from '../lib/theme.tsx';
 import type {
   IncidentRecordDTO,
@@ -347,7 +348,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(buildApiUrl(url), { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -448,13 +449,19 @@ export function HackathonDemoView({
           8000,
         );
         if (!res.ok || cancelled) return;
-        const json = await res.json();
-        if (Array.isArray(json.events) && json.events.length > 0 && !cancelled) {
+        const json = await parseJsonResponse<{
+          events?: DemoStartResponse['events'];
+          verification?: DemoStartResponse['verification'];
+          trustScore?: DemoStartResponse['trustScore'];
+          passport?: DemoStartResponse['passport'];
+        }>(res, 'Failed to poll demo state');
+        const nextEvents = json.events;
+        if (Array.isArray(nextEvents) && nextEvents.length > 0 && !cancelled) {
           setDemoData((prev) =>
             prev
               ? {
                   ...prev,
-                  events: json.events,
+                  events: nextEvents,
                   verification: json.verification ?? prev.verification,
                   trustScore: json.trustScore ?? prev.trustScore,
                   passport: json.passport ?? prev.passport,
@@ -545,11 +552,11 @@ export function HackathonDemoView({
         },
         15000,
       );
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json?.error || 'Failed to launch demo workflow.');
-      }
-      setDemoData(json as DemoStartResponse);
+      const json = await parseJsonResponse<DemoStartResponse>(
+        res,
+        'Failed to launch demo workflow',
+      );
+      setDemoData(json);
       setElapsedSec(0);
       setStage(1);
       onDataChanged();
@@ -581,10 +588,10 @@ export function HackathonDemoView({
         },
         15000,
       );
-      const json = (await res.json()) as DemoTamperResponse & { error?: string };
-      if (!res.ok) {
-        throw new Error(json?.error || 'Failed to run isolated tamper simulation.');
-      }
+      const json = await parseJsonResponse<DemoTamperResponse>(
+        res,
+        'Failed to run isolated tamper simulation',
+      );
       setTamperResult(json.result);
     } catch (err) {
       setTamperError(
@@ -613,10 +620,10 @@ export function HackathonDemoView({
         },
         15000,
       );
-      const json = (await res.json()) as DemoVerifyPassportResponse & { error?: string };
-      if (!res.ok) {
-        throw new Error(json?.error || 'Failed to independently verify Proof Passport.');
-      }
+      const json = await parseJsonResponse<DemoVerifyPassportResponse>(
+        res,
+        'Failed to independently verify Proof Passport',
+      );
       setPassportVerifyResult(json);
     } catch (err) {
       setPassportError(

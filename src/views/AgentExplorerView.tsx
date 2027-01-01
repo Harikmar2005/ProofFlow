@@ -12,6 +12,7 @@ import {
 import { AlertTriangle, Bot, Loader2, ShieldCheck } from 'lucide-react';
 import type { AgentDependencyEdgeDTO, AgentStatsDTO } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { formatDuration, formatRelativeTime } from '../lib/format.ts';
 import { ErrorState } from '../components/ui/StatePanels.tsx';
 import { useChartTheme } from '../lib/theme.tsx';
@@ -80,8 +81,10 @@ export function AgentExplorerView({ refreshToken }: { refreshToken: number }) {
       setError(null);
       try {
         const res = await apiFetch('/api/v1/agents');
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load agents.');
+        const data = await parseJsonResponse<{
+          agents?: AgentStatsDTO[];
+          dependencies?: AgentDependencyEdgeDTO[];
+        }>(res, 'Failed to load agents');
         if (!cancelled) {
           setAgentsList(data.agents ?? []);
           setDeps(data.dependencies ?? []);

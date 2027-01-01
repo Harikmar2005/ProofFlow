@@ -14,6 +14,7 @@ import type {
   TamperLabScenarioMetaDTO,
 } from '../shared/types.ts';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 import { HashDisplay } from '../components/ui/HashDisplay.tsx';
 import { EmptyState, ErrorState } from '../components/ui/StatePanels.tsx';
 
@@ -30,12 +31,17 @@ export function TamperLabView() {
     async function load() {
       try {
         const res = await apiFetch('/api/v1/tamper-lab/scenarios');
-        const data = await res.json();
-        if (res.ok && !cancelled) {
+        const data = await parseJsonResponse<{ scenarios?: TamperLabScenarioMetaDTO[] }>(
+          res,
+          'Unable to load tamper scenarios',
+        );
+        if (!cancelled) {
           setScenarios(data.scenarios ?? []);
         }
-      } catch {
-        if (!cancelled) setError('Unable to load tamper scenarios.');
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Unable to load tamper scenarios.');
+        }
       }
     }
     void load();
@@ -53,8 +59,10 @@ export function TamperLabView() {
         method: 'POST',
         body: JSON.stringify({ scenarioId }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to run tamper scenario.');
+      const data = await parseJsonResponse<{ result: TamperLabRunResultDTO }>(
+        res,
+        'Failed to run tamper scenario',
+      );
       setResult(data.result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to execute scenario.');

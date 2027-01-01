@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bot, Loader2, Play, ShieldAlert, X } from 'lucide-react';
 import { apiFetch } from '../lib/firebase.ts';
+import { parseJsonResponse } from '../lib/api-response.ts';
 
 interface RunDemoModalProps {
   open: boolean;
@@ -53,10 +54,17 @@ export function RunDemoModal({ open, onClose, onCompleted }: RunDemoModalProps) 
     if (!open) return;
     let cancelled = false;
     apiFetch('/api/v1/providers')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) =>
+        res.ok
+          ? parseJsonResponse<{ providers?: ProviderOption[]; signingConfigured?: boolean }>(
+              res,
+              'Failed to load providers',
+            )
+          : null,
+      )
       .then((data) => {
         if (cancelled || !data) return;
-        const list = (data.providers ?? []) as ProviderOption[];
+        const list = data.providers ?? [];
         if (list.length > 0) {
           setProviders(list);
           const gemini = list.find((p) => p.id === 'gemini' && p.configured);
@@ -98,8 +106,10 @@ export function RunDemoModal({ open, onClose, onCompleted }: RunDemoModalProps) 
             injectTamper: true,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to run tamper demonstration.');
+        const data = await parseJsonResponse<{ executionId: string }>(
+          res,
+          'Failed to run tamper demonstration',
+        );
         onCompleted(data.executionId, true);
         onClose();
         return;
@@ -115,10 +125,10 @@ export function RunDemoModal({ open, onClose, onCompleted }: RunDemoModalProps) 
           ...(simulateFailureAt ? { simulateFailureAt } : {}),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to execute multi-agent workflow.');
-      }
+      const data = await parseJsonResponse<{ executionId: string }>(
+        res,
+        'Failed to execute multi-agent workflow',
+      );
       onCompleted(data.executionId, false);
       onClose();
     } catch (err) {
