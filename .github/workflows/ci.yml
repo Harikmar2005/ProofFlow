@@ -1,0 +1,65 @@
+name: ProofFlow CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-verify:
+    name: Typecheck, Tests & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      ENABLE_TAMPER_DEMO: "false"
+      IRYS_MODE: local_adapter
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun (lockfile verification)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies from bun.lock
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript typecheck & lint
+        run: npm run typecheck
+
+      - name: Run unit, crypto, security, innovation & hackathon demo tests
+        run: npm test
+
+      - name: Build production frontend bundle
+        run: npm run build
+
+  python-sdk:
+    name: Python SDK Verification Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Python SDK cryptographic tests
+        run: python3 -m unittest tests/test_python_crypto.py

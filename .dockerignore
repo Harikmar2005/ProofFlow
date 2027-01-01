@@ -1,0 +1,32 @@
+# Dependencies & Build outputs
+node_modules
+dist
+build
+coverage
+.vite
+
+# Git & CI
+.git
+.github
+.aistudio
+
+# Secrets & Environment (NEVER bake secrets into images)
+.env*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+service-account*.json
+*credentials*.json
+firebase-adminsdk*.json
+
+# Docs, Tests & Python caches
+docs
+tests
+*.md
+__pycache__
+.venv
+venv
+*.log
+.DS_Store

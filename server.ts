@@ -6,10 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
-import { checkDbReadiness, closePool, db } from './src/db/index.ts';
+import { checkDbReadiness, closePool, db, isInMemoryDb } from './src/db/index.ts';
 import { executions, workflows } from './src/db/schema.ts';
 import { canAccessTenantResource } from './src/middleware/auth.ts';
 import { createApiRouter } from './src/server/api-routes.ts';
+import { logStructured, validateStartupEnv } from './src/server/env-config.ts';
 import {
   buildAllowedOriginSet,
   createRealtimeServer,
@@ -57,9 +58,31 @@ async function canAccessExecution(user: WsAuthenticatedUser, executionId: string
 }
 
 async function bootstrap() {
+  // Fail fast on invalid configuration without ever logging secret values
+  const envReport = validateStartupEnv();
+  for (const warning of envReport.warnings) {
+    logStructured('warn', 'env_warning', { message: warning });
+  }
+  if (envReport.errors.length > 0) {
+    for (const error of envReport.errors) {
+      logStructured('error', 'env_error', { message: error });
+    }
+    throw new Error('Invalid startup environment configuration. Check server logs.');
+  }
+
   const app = express();
   app.set('trust proxy', true);
   app.disable('x-powered-by');
+
+  // Lightweight secret-safe operational metrics
+  const startedAtMs = Date.now();
+  const metrics = {
+    totalRequests: 0,
+    apiRequests: 0,
+    apiErrors5xx: 0,
+    apiErrors4xx: 0,
+    totalApiDurationMs: 0,
+  };
 
   const allowedOrigins = buildAllowedOriginSet(
     process.env.ALLOWED_CORS_ORIGINS
@@ -67,8 +90,9 @@ async function bootstrap() {
       : undefined,
   );
 
-  // Request correlation ID & secure HTTP headers (iframe-safe: no X-Frame-Options)
+  // Request correlation ID, secure HTTP headers (iframe-safe: no X-Frame-Options), and secret-safe request logging
   app.use((req: Request & { requestId?: string }, res: Response, next: NextFunction) => {
+    const reqStarted = Date.now();
     const incomingId = req.headers['x-request-id'];
     const reqId =
       typeof incomingId === 'string' && /^[A-Za-z0-9\-_.]{8,80}$/.test(incomingId.trim())
@@ -84,6 +108,30 @@ async function bootstrap() {
     if (isProduction) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
+
+    metrics.totalRequests += 1;
+    res.on('finish', () => {
+      const durationMs = Date.now() - reqStarted;
+      const reqPath = req.path;
+      if (reqPath.startsWith('/api/')) {
+        metrics.apiRequests += 1;
+        metrics.totalApiDurationMs += durationMs;
+        if (res.statusCode >= 500) metrics.apiErrors5xx += 1;
+        else if (res.statusCode >= 400) metrics.apiErrors4xx += 1;
+
+        // Log metadata only — never log prompts, request bodies, auth headers, or keys
+        if (isProduction || res.statusCode >= 400 || process.env.LOG_LEVEL === 'debug') {
+          logStructured(res.statusCode >= 500 ? 'error' : 'info', 'http_request', {
+            requestId: reqId,
+            method: req.method,
+            path: reqPath,
+            status: res.statusCode,
+            durationMs,
+          });
+        }
+      }
+    });
+
     next();
   });
 
@@ -115,18 +163,66 @@ async function bootstrap() {
     next();
   });
 
-  // Liveness & readiness probes (no sensitive config exposed)
-  app.get('/healthz', (_req, res) => {
-    res.json({ status: 'ok', service: 'proofflow' });
+  // Liveness & readiness probes (no sensitive config or credentials exposed)
+  const livenessHandler = (_req: Request, res: Response) => {
+    res.json({
+      status: 'ok',
+      service: 'proofflow',
+      uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+    });
+  };
+  app.get('/health', livenessHandler);
+  app.get('/healthz', livenessHandler);
+
+  const server = http.createServer(app);
+  // Bounded timeouts protect against slowloris and hung connections
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 35_000;
+  server.keepAliveTimeout = 65_000;
+
+  const realtime = createRealtimeServer({
+    server,
+    path: '/ws',
+    canAccessExecution,
+    isProduction,
   });
-  app.get('/readyz', async (_req, res) => {
+
+  const readinessHandler = async (_req: Request, res: Response) => {
     const dbCheck = await checkDbReadiness();
+    const registry = getSigningKeyRegistry();
+    const avgApiLatencyMs =
+      metrics.apiRequests > 0 ? Math.round(metrics.totalApiDurationMs / metrics.apiRequests) : 0;
+
     if (!dbCheck.ok) {
-      res.status(503).json({ status: 'unavailable', database: 'down' });
+      res.status(503).json({
+        status: 'unavailable',
+        database: 'down',
+        latencyMs: dbCheck.latencyMs,
+      });
       return;
     }
-    res.json({ status: 'ready', database: 'ok', latencyMs: dbCheck.latencyMs });
-  });
+
+    res.json({
+      status: 'ready',
+      service: 'proofflow',
+      database: isInMemoryDb ? 'in_memory' : 'ok',
+      latencyMs: dbCheck.latencyMs,
+      uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+      signingKeyConfigured: Boolean(registry.activeSigner),
+      irysIntegrationMode: 'local_adapter',
+      liveIrysNetworkConnected: false,
+      wsConnections: realtime.wss.clients.size,
+      metrics: {
+        totalRequests: metrics.totalRequests,
+        apiRequests: metrics.apiRequests,
+        apiErrors4xx: metrics.apiErrors4xx,
+        apiErrors5xx: metrics.apiErrors5xx,
+        avgApiLatencyMs,
+      },
+    });
+  };
+  app.get('/ready', readinessHandler);
+  app.get('/readyz', readinessHandler);
 
   // Tightened JSON body limit (individual event payloads are further capped in api-routes)
   app.use(express.json({ limit: '256kb' }));
@@ -141,14 +237,6 @@ async function bootstrap() {
       return;
     }
     next(err);
-  });
-
-  const server = http.createServer(app);
-  const realtime = createRealtimeServer({
-    server,
-    path: '/ws',
-    canAccessExecution,
-    isProduction,
   });
 
   // Public signing key discovery (exposes public keys ONLY — never private keys)
@@ -177,6 +265,26 @@ async function bootstrap() {
     }),
   );
 
+  // Return clean JSON 404 for unknown API paths instead of SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Never leak stack traces or internal details on uncaught route errors
+  app.use((err: unknown, req: Request & { requestId?: string }, res: Response, _next: NextFunction) => {
+    logStructured('error', 'unhandled_error', {
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+      errorName: err instanceof Error ? err.name : 'Error',
+    });
+    if (res.headersSent) return;
+    res.status(500).json({
+      error: 'Internal server error.',
+      requestId: req.requestId,
+    });
+  });
+
   if (!isProduction) {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
@@ -185,20 +293,34 @@ async function bootstrap() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        index: false,
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`ProofFlow server listening on http://0.0.0.0:${PORT}`);
+    logStructured('info', 'server_started', {
+      url: `http://0.0.0.0:${PORT}`,
+      environment: isProduction ? 'production' : 'development',
+      databaseMode: envReport.databaseMode,
+      signingKeyConfigured: envReport.signingKeyConfigured,
+      geminiConfigured: envReport.geminiConfigured,
+      irysMode: envReport.irysMode,
+    });
   });
 
   let shuttingDown = false;
-  const shutdown = () => {
+  const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    logStructured('info', 'server_shutdown_started', { signal });
     const forceTimer = setTimeout(() => {
       process.exit(1);
     }, 10_000);
@@ -213,17 +335,18 @@ async function bootstrap() {
             .catch(() => {})
             .finally(() => {
               clearTimeout(forceTimer);
+              logStructured('info', 'server_shutdown_complete');
               process.exit(0);
             });
         });
       });
   };
-  process.once('SIGTERM', shutdown);
-  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 bootstrap().catch((err) => {
   const safeName = err instanceof Error ? err.name : 'Error';
-  console.error('Failed to start ProofFlow server:', safeName);
+  logStructured('error', 'server_boot_failed', { errorName: safeName });
   process.exit(1);
 });

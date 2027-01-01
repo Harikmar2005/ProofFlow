@@ -1,17 +1,22 @@
 {
-  "name": "react-example",
+  "name": "proofflow",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "tsx server.ts",
+    "start": "NODE_ENV=production tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/security-phase2a.test.ts tests/crypto-phase2b.test.ts tests/engine-phase3.test.ts tests/hardening-phase4.test.ts tests/audit-fixes.test.ts tests/innovation.test.ts",
-    "test:python": "python3 -m unittest tests/test_python_crypto.py"
+    "db:migrate": "drizzle-kit migrate --config=src/db/drizzle.config.ts",
+    "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts",
+    "db:seed": "tsx scripts/seed-demo.ts",
+    "test": "tsx --test tests/security-phase2a.test.ts tests/crypto-phase2b.test.ts tests/engine-phase3.test.ts tests/hardening-phase4.test.ts tests/audit-fixes.test.ts tests/innovation.test.ts tests/hackathon-demo.test.ts",
+    "test:python": "python3 -m unittest tests/test_python_crypto.py",
+    "verify:prod": "npm run typecheck && npm test && npm run test:python && npm run build"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

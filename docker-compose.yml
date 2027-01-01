@@ -1,0 +1,49 @@
+# Local development stack: ProofFlow + PostgreSQL 16
+# Usage: docker compose up --build
+# Note: Never commit a real .env file. Values below are local-only defaults.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SQL_DB_NAME:-proofflow}
+      POSTGRES_USER: ${SQL_USER:-proofflow}
+      POSTGRES_PASSWORD: ${SQL_PASSWORD:-proofflow_local_dev_only}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - proofflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SQL_USER:-proofflow} -d ${SQL_DB_NAME:-proofflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      SQL_HOST: postgres
+      SQL_DB_NAME: ${SQL_DB_NAME:-proofflow}
+      SQL_USER: ${SQL_USER:-proofflow}
+      SQL_PASSWORD: ${SQL_PASSWORD:-proofflow_local_dev_only}
+      SQL_SSL: "false"
+      IRYS_MODE: local_adapter
+      PROOFFLOW_SIGNING_PRIVATE_KEY: ${PROOFFLOW_SIGNING_PRIVATE_KEY:-}
+      PROOFFLOW_SIGNING_KEY_ID: ${PROOFFLOW_SIGNING_KEY_ID:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+
+volumes:
+  proofflow_pgdata:

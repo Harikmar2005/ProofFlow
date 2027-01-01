@@ -62,6 +62,7 @@ import { WorkflowComparisonView } from './views/WorkflowComparisonView.tsx';
 import { TamperLabView } from './views/TamperLabView.tsx';
 import { IrysShowcaseView } from './views/IrysShowcaseView.tsx';
 import { PublicProofView } from './views/PublicProofView.tsx';
+import { HackathonDemoView } from './views/HackathonDemoView.tsx';
 
 interface NavEntry {
   id: NavSection;
@@ -126,8 +127,14 @@ const ALL_NAV_ITEMS: PaletteNavItem[] = NAV_GROUPS.flatMap((group) =>
 type WorkspaceScope = 'all' | 'demo' | 'live';
 
 export default function App() {
+  const [showHackathonDemo, setShowHackathonDemo] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/demo' || window.location.pathname === '/demo/';
+  });
+
   const [showLanding, setShowLanding] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
+    if (window.location.pathname === '/demo' || window.location.pathname === '/demo/') return false;
     const params = new URLSearchParams(window.location.search);
     if (params.get('proof')) return false;
     if (params.get('app') === '1' || params.get('section')) return false;
@@ -226,9 +233,21 @@ export default function App() {
     return unsub;
   }, []);
 
+  // Sync /demo History API route on browser back/forward
+  useEffect(() => {
+    const onPopState = () => {
+      const isDemoRoute =
+        window.location.pathname === '/demo' || window.location.pathname === '/demo/';
+      setShowHackathonDemo(isDemoRoute);
+      if (isDemoRoute) setShowLanding(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Global keyboard shortcuts: Cmd/Ctrl+K palette, [ toggle sidebar, g+<key> navigation
   useEffect(() => {
-    if (showLanding || publicProofShareId) return;
+    if (showLanding || publicProofShareId || showHackathonDemo) return;
     let gPending = false;
     let gTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -289,7 +308,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
       if (gTimer) clearTimeout(gTimer);
     };
-  }, [showLanding, publicProofShareId]);
+  }, [showLanding, publicProofShareId, showHackathonDemo]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const subscribedExecRef = useRef<string | null>(null);
@@ -477,6 +496,31 @@ export default function App() {
   const openSecurityCount = overview?.openCriticalAnomalies ?? 0;
   const userInitial = (firebaseUser?.displayName || firebaseUser?.email || 'P').charAt(0).toUpperCase();
 
+  const openHackathonDemo = useCallback(() => {
+    setShowHackathonDemo(true);
+    setShowLanding(false);
+    setMobileMenuOpen(false);
+    setNotifOpen(false);
+    setProfileOpen(false);
+    if (typeof window !== 'undefined' && window.location.pathname !== '/demo') {
+      window.history.pushState({ demo: true }, '', '/demo');
+    }
+  }, []);
+
+  const exitHackathonDemo = useCallback(
+    (targetSection?: NavSection) => {
+      setShowHackathonDemo(false);
+      setShowLanding(false);
+      if (targetSection) setActiveNav(targetSection);
+      if (typeof window !== 'undefined') {
+        const nextUrl = targetSection ? `/?app=1&section=${targetSection}` : '/?app=1';
+        window.history.pushState({ app: true }, '', nextUrl);
+      }
+      void loadCoreData();
+    },
+    [loadCoreData],
+  );
+
   if (publicProofShareId) {
     return (
       <PublicProofView
@@ -490,6 +534,21 @@ export default function App() {
             window.history.replaceState({}, '', url.toString());
           }
         }}
+      />
+    );
+  }
+
+  if (showHackathonDemo) {
+    return (
+      <HackathonDemoView
+        wsConnected={wsConnected}
+        onExitDemo={() => exitHackathonDemo()}
+        onExploreDashboard={() => exitHackathonDemo('overview')}
+        onOpenIntegrity={(executionId) => {
+          setSelectedExecutionId(executionId);
+          exitHackathonDemo('integrity');
+        }}
+        onDataChanged={() => void loadCoreData()}
       />
     );
   }
@@ -809,7 +868,7 @@ export default function App() {
             {/* Run Demo Primary CTA */}
             <button
               type="button"
-              onClick={() => setDemoModalOpen(true)}
+              onClick={openHackathonDemo}
               className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs pf-btn-primary whitespace-nowrap cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />

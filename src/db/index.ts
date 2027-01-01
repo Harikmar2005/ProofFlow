@@ -7,12 +7,21 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
-const hasConfiguredPostgres = Boolean(process.env['SQL_HOST']?.trim());
+const databaseUrl = process.env['DATABASE_URL']?.trim();
+const hasConfiguredPostgres = Boolean(databaseUrl || process.env['SQL_HOST']?.trim());
 export const isInMemoryDb = !hasConfiguredPostgres;
 
 function isLocalOrSocketHost(host: string | undefined): boolean {
   if (!host) return true;
   return host.startsWith('/') || host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function extractHostFromUrl(url: string): string | undefined {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
 }
 
 export function resolveSslConfig(
@@ -45,7 +54,9 @@ function parsePositiveInt(raw: string | undefined, fallback: number, min: number
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    const sqlHost = process.env['SQL_HOST'];
+    const connUrl = process.env['DATABASE_URL']?.trim();
+    const sqlHost = process.env['SQL_HOST']?.trim();
+    const targetHost = connUrl ? extractHostFromUrl(connUrl) : sqlHost;
     const poolMax = parsePositiveInt(process.env['SQL_POOL_MAX'], 10, 1, 50);
     const idleTimeoutMillis = parsePositiveInt(process.env['SQL_IDLE_TIMEOUT_MS'], 30_000, 1_000, 300_000);
     const connectionTimeoutMillis = parsePositiveInt(
@@ -61,17 +72,23 @@ export const createPool = () => {
       120_000,
     );
 
-    global._postgresPool = new Pool({
-      host: sqlHost,
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
-      ssl: resolveSslConfig(sqlHost),
+    const commonConfig = {
+      ssl: resolveSslConfig(targetHost),
       max: poolMax,
       idleTimeoutMillis,
       connectionTimeoutMillis,
       options: `-c statement_timeout=${statementTimeoutMs}`,
-    });
+    };
+
+    global._postgresPool = connUrl
+      ? new Pool({ connectionString: connUrl, ...commonConfig })
+      : new Pool({
+          host: sqlHost,
+          user: process.env['SQL_USER'],
+          password: process.env['SQL_PASSWORD'],
+          database: process.env['SQL_DB_NAME'],
+          ...commonConfig,
+        });
 
     global._postgresPool.on('error', (err) => {
       console.error('Unexpected error on idle SQL pool client:', err instanceof Error ? err.name : 'Error');
