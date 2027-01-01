@@ -1,35 +1,140 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 @import "@xyflow/react/dist/style.css";
 
-@theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+@theme inline {
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-pf-bg: var(--pf-bg);
+  --color-pf-sidebar: var(--pf-sidebar);
+  --color-pf-header: var(--pf-header);
+  --color-pf-card: var(--pf-card);
+  --color-pf-elevated: var(--pf-elevated);
+  --color-pf-surface: var(--pf-surface);
+  --color-pf-surface-hover: var(--pf-surface-hover);
+  --color-pf-subtle: var(--pf-subtle);
+  --color-pf-border: var(--pf-border);
+  --color-pf-border-hover: var(--pf-border-hover);
+  --color-pf-text: var(--pf-text);
+  --color-pf-text-strong: var(--pf-text-strong);
+  --color-pf-secondary: var(--pf-secondary);
+  --color-pf-muted: var(--pf-muted);
+  --color-pf-accent: var(--pf-accent);
+  --color-pf-accent-hover: var(--pf-accent-hover);
+  --color-pf-accent-text: var(--pf-accent-text);
+  --color-pf-nav-active: var(--pf-nav-active);
+  --color-pf-verified: var(--pf-verified);
+  --color-pf-verified-text: var(--pf-verified-text);
+  --color-pf-verified-bg: var(--pf-verified-bg);
+  --color-pf-failed: var(--pf-failed);
+  --color-pf-failed-text: var(--pf-failed-text);
+  --color-pf-failed-bg: var(--pf-failed-bg);
+  --color-pf-warning: var(--pf-warning);
+  --color-pf-warning-text: var(--pf-warning-text);
+  --color-pf-warning-bg: var(--pf-warning-bg);
+  --color-pf-running: var(--pf-running);
+  --color-pf-running-text: var(--pf-running-text);
+  --color-pf-running-bg: var(--pf-running-bg);
+  --color-pf-code-bg: var(--pf-code-bg);
+  --color-pf-code-text: var(--pf-code-text);
 }
 
+/* Light theme (default) */
 :root {
   color-scheme: light;
-  --pf-canvas: #f5f7fb;
-  --pf-surface: #ffffff;
-  --pf-elevated: #f8fafc;
-  --pf-border: #e5eaf1;
-  --pf-border-strong: #cbd5e1;
-  --pf-text: #172033;
-  --pf-secondary: #64748b;
-  --pf-muted: #94a3b8;
-  --pf-accent-teal: #0d9488;
-  --pf-accent-indigo: #6366f1;
-  --pf-success: #16a34a;
+  --pf-bg: #f8fafc;
+  --pf-sidebar: #ffffff;
+  --pf-header: #ffffff;
+  --pf-card: #ffffff;
+  --pf-elevated: #f1f5f9;
+  --pf-surface: #f1f5f9;
+  --pf-surface-hover: #e2e8f0;
+  --pf-subtle: #f8fafc;
+  --pf-border: #e2e8f0;
+  --pf-border-hover: #cbd5e1;
+  --pf-text: #0f172a;
+  --pf-text-strong: #0f172a;
+  --pf-secondary: #475569;
+  --pf-muted: #64748b;
+  --pf-accent: #4f46e5;
+  --pf-accent-hover: #4338ca;
+  --pf-accent-text: #4338ca;
+  --pf-nav-active: #eef2ff;
+  --pf-verified: #16a34a;
+  --pf-verified-text: #15803d;
+  --pf-verified-bg: #dcfce7;
+  --pf-failed: #dc2626;
+  --pf-failed-text: #b91c1c;
+  --pf-failed-bg: #fee2e2;
+  --pf-warning: #d97706;
+  --pf-warning-text: #b45309;
+  --pf-warning-bg: #fef3c7;
+  --pf-running: #2563eb;
+  --pf-running-text: #1d4ed8;
+  --pf-running-bg: #dbeafe;
+  --pf-code-bg: #f1f5f9;
+  --pf-code-text: #0f172a;
+  --pf-shadow-card: 0 1px 2px 0 rgba(15, 23, 42, 0.04), 0 1px 3px 0 rgba(15, 23, 42, 0.03);
+  --pf-shadow-elevated: 0 8px 24px -4px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
+  --pf-focus-ring: rgba(79, 70, 229, 0.22);
+  --pf-scrollbar: #cbd5e1;
+  --pf-scrollbar-hover: #94a3b8;
+  --pf-overlay: rgba(15, 23, 42, 0.42);
+}
+
+/* Dark theme */
+.dark {
+  color-scheme: dark;
+  --pf-bg: #09090b;
+  --pf-sidebar: #0c0c0f;
+  --pf-header: #0c0c0f;
+  --pf-card: #111115;
+  --pf-elevated: #18181b;
+  --pf-surface: #18181b;
+  --pf-surface-hover: #27272a;
+  --pf-subtle: #0e0e12;
+  --pf-border: #27272a;
+  --pf-border-hover: #3f3f46;
+  --pf-text: #fafafa;
+  --pf-text-strong: #fafafa;
+  --pf-secondary: #a1a1aa;
+  --pf-muted: #71717a;
+  --pf-accent: #6366f1;
+  --pf-accent-hover: #4f46e5;
+  --pf-accent-text: #818cf8;
+  --pf-nav-active: rgba(99, 102, 241, 0.14);
+  --pf-verified: #22c55e;
+  --pf-verified-text: #4ade80;
+  --pf-verified-bg: rgba(34, 197, 94, 0.14);
+  --pf-failed: #ef4444;
+  --pf-failed-text: #f87171;
+  --pf-failed-bg: rgba(239, 68, 68, 0.14);
   --pf-warning: #f59e0b;
-  --pf-error: #ef4444;
+  --pf-warning-text: #fbbf24;
+  --pf-warning-bg: rgba(245, 158, 11, 0.14);
+  --pf-running: #3b82f6;
+  --pf-running-text: #60a5fa;
+  --pf-running-bg: rgba(59, 130, 246, 0.14);
+  --pf-code-bg: #0c0c0f;
+  --pf-code-text: #e4e4e7;
+  --pf-shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.25);
+  --pf-shadow-elevated: 0 12px 32px -4px rgba(0, 0, 0, 0.55);
+  --pf-focus-ring: rgba(99, 102, 241, 0.28);
+  --pf-scrollbar: #27272a;
+  --pf-scrollbar-hover: #3f3f46;
+  --pf-overlay: rgba(0, 0, 0, 0.72);
 }
 
 @layer base {
   html,
   body {
-    background-color: var(--pf-canvas);
+    background-color: var(--pf-bg);
     color: var(--pf-text);
     font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
   }
 
   h1,
@@ -38,6 +143,8 @@
   h4 {
     font-family: var(--font-display);
     text-wrap: balance;
+    letter-spacing: -0.02em;
+    color: var(--pf-text);
   }
 
   code,
@@ -46,6 +153,19 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    outline-color: var(--pf-accent);
+  }
+
+  select option {
+    background-color: var(--pf-card);
+    color: var(--pf-text);
+  }
 }
 
 .tabular-nums {
@@ -53,40 +173,153 @@
 }
 
 .pf-card {
-  background-color: #ffffff;
-  border: 1px solid #e5eaf1;
-  box-shadow: 0 1px 2px rgba(23, 32, 51, 0.04), 0 1px 3px rgba(23, 32, 51, 0.03);
+  background-color: var(--pf-card);
+  border: 1px solid var(--pf-border);
+  border-radius: 12px;
+  box-shadow: var(--pf-shadow-card);
 }
 
-/* React Flow light theme overrides */
+.pf-card-elevated {
+  background-color: var(--pf-elevated);
+  border: 1px solid var(--pf-border);
+  border-radius: 10px;
+}
+
+.pf-overlay {
+  background-color: var(--pf-overlay);
+}
+
+.pf-shadow-elevated {
+  box-shadow: var(--pf-shadow-elevated);
+}
+
+.pf-input {
+  background-color: var(--pf-card);
+  border: 1px solid var(--pf-border);
+  color: var(--pf-text);
+  border-radius: 8px;
+  transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pf-input::placeholder {
+  color: var(--pf-muted);
+}
+
+.pf-input:hover:not(:disabled):not(:focus) {
+  border-color: var(--pf-border-hover);
+}
+
+.pf-input:focus {
+  border-color: var(--pf-accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--pf-focus-ring);
+}
+
+.pf-btn-primary {
+  background-color: var(--pf-accent);
+  color: #ffffff;
+  border: 1px solid var(--pf-accent);
+  border-radius: 8px;
+  font-weight: 500;
+  box-shadow: 0 1px 2px 0 rgba(79, 70, 229, 0.2);
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pf-btn-primary:hover:not(:disabled) {
+  background-color: var(--pf-accent-hover);
+  border-color: var(--pf-accent-hover);
+}
+
+.pf-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.pf-btn-secondary {
+  background-color: var(--pf-card);
+  color: var(--pf-text);
+  border: 1px solid var(--pf-border);
+  border-radius: 8px;
+  font-weight: 500;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pf-btn-secondary:hover:not(:disabled) {
+  background-color: var(--pf-surface);
+  border-color: var(--pf-border-hover);
+}
+
+@keyframes pf-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pf-page-enter {
+  animation: pf-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--pf-scrollbar);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--pf-scrollbar-hover);
+}
+
+/* React Flow theme-aware overrides */
 .react-flow__attribution {
   display: none !important;
 }
 
 .react-flow__controls {
-  background: #ffffff !important;
-  border: 1px solid #e5eaf1 !important;
-  border-radius: 10px !important;
+  background: var(--pf-card) !important;
+  border: 1px solid var(--pf-border) !important;
+  border-radius: 8px !important;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(23, 32, 51, 0.08) !important;
+  box-shadow: var(--pf-shadow-elevated) !important;
 }
 
 .react-flow__controls-button {
-  background: #ffffff !important;
-  border-bottom: 1px solid #e5eaf1 !important;
-  fill: #475569 !important;
-  color: #475569 !important;
+  background: var(--pf-card) !important;
+  border-bottom: 1px solid var(--pf-border) !important;
+  fill: var(--pf-secondary) !important;
+  color: var(--pf-secondary) !important;
 }
 
 .react-flow__controls-button:hover {
-  background: #f1f5f9 !important;
+  background: var(--pf-surface) !important;
+  fill: var(--pf-text) !important;
+}
+
+.react-flow__controls-button:last-child {
+  border-bottom: none !important;
 }
 
 .react-flow__minimap {
-  background: #ffffff !important;
-  border: 1px solid #e5eaf1 !important;
-  border-radius: 10px !important;
-  box-shadow: 0 1px 3px rgba(23, 32, 51, 0.06) !important;
+  background: var(--pf-card) !important;
+  border: 1px solid var(--pf-border) !important;
+  border-radius: 8px !important;
+  box-shadow: var(--pf-shadow-elevated) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

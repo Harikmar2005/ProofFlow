@@ -1,10 +1,14 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
+import { createInMemoryDb } from './in-memory.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
 }
+
+const hasConfiguredPostgres = Boolean(process.env['SQL_HOST']?.trim());
+export const isInMemoryDb = !hasConfiguredPostgres;
 
 function isLocalOrSocketHost(host: string | undefined): boolean {
   if (!host) return true;
@@ -76,10 +80,25 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+let pool: Pool | null = null;
+let dbInstance: ReturnType<typeof drizzle<typeof schema>>;
+
+if (hasConfiguredPostgres) {
+  pool = createPool();
+  dbInstance = drizzle(pool, { schema });
+} else {
+  console.warn(
+    '[AI Studio] SQL_HOST not configured — using in-memory database (data resets on restart). Provision Cloud SQL for persistence.',
+  );
+  dbInstance = createInMemoryDb();
+}
+
+export const db = dbInstance;
 
 export async function checkDbReadiness(): Promise<{ ok: boolean; latencyMs: number }> {
+  if (isInMemoryDb || !pool) {
+    return { ok: true, latencyMs: 1 };
+  }
   const started = Date.now();
   try {
     await pool.query('SELECT 1');

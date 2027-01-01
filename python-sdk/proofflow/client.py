@@ -508,6 +508,67 @@ class ProofFlow:
             retry_safe=True,
         )
 
+    def get_workflow_history(self, workflow_id: str) -> Dict[str, Any]:
+        """Retrieve a workflow definition and its recorded execution history."""
+        return self._request_json(
+            "GET",
+            f"/api/v1/workflows/{workflow_id}",
+            retry_safe=True,
+        )
+
+    def get_execution_events(self, execution_id: str) -> Dict[str, Any]:
+        """Retrieve ordered execution events for playback or auditing."""
+        return self._request_json(
+            "GET",
+            f"/api/v1/executions/{execution_id}/events",
+            retry_safe=True,
+        )
+
+    def get_trust_score(self, execution_id: str) -> Dict[str, Any]:
+        """Retrieve the explainable 0-100 ProofFlow execution assurance score."""
+        data = self._request_json(
+            "GET",
+            f"/api/v1/executions/{execution_id}/trust-score",
+            retry_safe=True,
+        )
+        return data["trustScore"]
+
+    def get_proof_passport(self, execution_id: str) -> Dict[str, Any]:
+        """Export a portable, redacted Proof Passport (pf-passport-v1)."""
+        return self._request_json(
+            "GET",
+            f"/api/v1/executions/{execution_id}/passport",
+            retry_safe=True,
+        )
+
+    def verify_proof_passport(self, passport: Dict[str, Any]) -> Dict[str, Any]:
+        """Independently verify a Proof Passport against server checkpoints."""
+        data = self._request_json(
+            "POST",
+            "/api/v1/passport/verify",
+            json_body={"passport": passport},
+            retry_safe=True,
+        )
+        return data["result"]
+
+    def compare_executions(self, left_id: str, right_id: str) -> Dict[str, Any]:
+        """Compare two recorded executions side by side."""
+        data = self._request_json(
+            "GET",
+            f"/api/v1/compare?leftId={left_id}&rightId={right_id}",
+            retry_safe=True,
+        )
+        return data["comparison"]
+
+    def get_investigations(self, execution_id: Optional[str] = None) -> Dict[str, Any]:
+        """Retrieve real incident investigation findings (cryptographic vs heuristic)."""
+        path = (
+            f"/api/v1/executions/{execution_id}/investigate"
+            if execution_id
+            else "/api/v1/investigations"
+        )
+        return self._request_json("GET", path, retry_safe=True)
+
     @staticmethod
     def verify_bundle_offline(
         bundle: Dict[str, Any],
@@ -515,3 +576,4 @@ class ProofFlow:
         trusted_public_keys: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         return verify_proof_bundle_offline(bundle, trusted_public_keys=trusted_public_keys)
+

@@ -75,6 +75,7 @@ export interface OfflineBundleVerificationResult {
   commitmentValid: boolean;
   signatureValid: boolean;
   keyTrusted: boolean;
+  keyTrustLevel: 'trusted_registry' | 'self_embedded' | 'untrusted';
   issues: string[];
   summary: string;
 }
@@ -164,6 +165,7 @@ export function verifyProofBundleOffline(
       commitmentValid: false,
       signatureValid: false,
       keyTrusted: false,
+      keyTrustLevel: 'untrusted',
       issues: ['Proof bundle is missing or not a JSON object.'],
       summary: 'Invalid proof bundle.',
     };
@@ -183,6 +185,7 @@ export function verifyProofBundleOffline(
       commitmentValid: false,
       signatureValid: false,
       keyTrusted: false,
+      keyTrustLevel: 'untrusted',
       issues,
       summary: 'Unsupported proof bundle format version.',
     };
@@ -200,6 +203,7 @@ export function verifyProofBundleOffline(
       commitmentValid: false,
       signatureValid: false,
       keyTrusted: false,
+      keyTrustLevel: 'untrusted',
       issues: ['Proof bundle is missing execution_id or events array.'],
       summary: 'Invalid proof bundle structure.',
     };
@@ -250,14 +254,20 @@ export function verifyProofBundleOffline(
         );
       }
 
-      // Verify inclusion proofs when present
+      // Verify inclusion proofs when present (including index/count/hash binding)
       if (b.merkle_proofs && typeof b.merkle_proofs === 'object') {
         merkleProofsValid = true;
-        for (const ev of ordered) {
+        for (let i = 0; i < ordered.length; i += 1) {
+          const ev = ordered[i];
           const entry = b.merkle_proofs[ev.eventId];
-          if (!entry || !verifyMerkleProof(ev.eventHash, entry.proof, recomputedRoot)) {
+          const metaValid =
+            entry &&
+            entry.leafIndex === i &&
+            entry.eventCount === ordered.length &&
+            entry.eventHash === ev.eventHash;
+          if (!entry || !metaValid || !verifyMerkleProof(ev.eventHash, entry.proof, recomputedRoot)) {
             merkleProofsValid = false;
-            issues.push(`Merkle inclusion proof invalid or missing for event '${ev.eventId}'.`);
+            issues.push(`Merkle inclusion proof invalid, mismatched, or missing for event '${ev.eventId}'.`);
           }
         }
       } else {
@@ -296,18 +306,24 @@ export function verifyProofBundleOffline(
   const keyId = b.commitment?.key_id ?? b.signing_key_id ?? '';
   let keyPemToUse: string | null = null;
   let keyTrusted = false;
+  let keyTrustLevel: 'trusted_registry' | 'self_embedded' | 'untrusted' = 'untrusted';
 
   if (options?.trustedPublicKeys) {
     const trusted = options.trustedPublicKeys[keyId];
     if (trusted) {
       keyPemToUse = trusted;
       keyTrusted = true;
+      keyTrustLevel = 'trusted_registry';
     } else {
       issues.push(`Signing key_id '${keyId}' is not present in trusted public keys.`);
     }
   } else if (typeof b.public_key_pem === 'string' && b.public_key_pem.trim().length > 0) {
     keyPemToUse = b.public_key_pem;
     keyTrusted = true;
+    keyTrustLevel = 'self_embedded';
+    issues.push(
+      'Warning: verified against the bundle\'s self-embedded public key (not pinned in a trusted registry). Reconstructed chains signed with a rogue key cannot be ruled out without trustedPublicKeys.',
+    );
   } else {
     issues.push('No public signing key provided in bundle or trusted key set.');
   }
@@ -359,9 +375,12 @@ export function verifyProofBundleOffline(
     commitmentValid,
     signatureValid,
     keyTrusted,
+    keyTrustLevel,
     issues,
     summary: allValid
-      ? 'Offline proof bundle verified: event chain, Merkle root, inclusion proofs, commitment, and Ed25519 signature are valid.'
+      ? keyTrustLevel === 'trusted_registry'
+        ? 'Offline proof bundle verified: event chain, Merkle root, inclusion proofs, commitment, and Ed25519 signature match a trusted public key.'
+        : 'Offline proof bundle internally valid (self-embedded key only — pin trustedPublicKeys to prove origin authenticity).'
       : `Offline proof bundle verification failed (${status}): ${issues[0] ?? 'Unknown error.'}`,
   };
 }

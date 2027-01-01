@@ -331,6 +331,30 @@ export const securityAuditLogs = pgTable(
   ],
 );
 
+export const publicProofShares = pgTable(
+  'public_proof_shares',
+  {
+    id: serial('id').primaryKey(),
+    shareId: text('share_id').notNull().unique(),
+    executionId: text('execution_id').notNull(),
+    workflowId: text('workflow_id').notNull(),
+    ownerId: integer('owner_id').references(() => users.id, { onDelete: 'set null' }),
+    orgId: text('org_id'),
+    title: text('title').notNull(),
+    proofFingerprint: text('proof_fingerprint').notNull(),
+    snapshot: jsonb('snapshot').$type<Record<string, unknown>>().notNull(),
+    isRevoked: boolean('is_revoked').notNull().default(false),
+    revokedAt: timestamp('revoked_at'),
+    expiresAt: timestamp('expires_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('public_proof_exec_idx').on(table.executionId),
+    index('public_proof_owner_idx').on(table.ownerId),
+    index('public_proof_org_idx').on(table.orgId),
+  ],
+);
+
 export const usersRelations = relations(users, ({ many }) => ({
   apiKeys: many(apiKeys),
   workflows: many(workflows),

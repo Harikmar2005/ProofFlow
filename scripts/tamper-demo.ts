@@ -197,7 +197,7 @@ async function main() {
     );
     const pyJson = JSON.parse(pyOut) as { status?: string; verified?: boolean; merkle_valid?: boolean };
     console.log(
-      `[PYTHON OFFLINE CLI]   status=${pyJson.status} merkle_valid=${pyJson.merkle_valid} (Ed25519 signature check requires optional 'cryptography' package in Python)`,
+      `[PYTHON OFFLINE CLI]   status=${pyJson.status} merkle_valid=${pyJson.merkle_valid} (skipped signature; proofflow.verify includes pure-Python RFC 8032 Ed25519 verification)`,
     );
   } catch (err) {
     console.log(

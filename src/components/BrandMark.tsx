@@ -1,4 +1,4 @@
-export function BrandMark({ className = 'h-6 w-6' }: { className?: string }) {
+export function BrandMark({ className = 'h-7 w-7' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 32 32"
@@ -8,27 +8,34 @@ export function BrandMark({ className = 'h-6 w-6' }: { className?: string }) {
       aria-hidden="true"
     >
       <rect
-        x="1.5"
-        y="1.5"
-        width="29"
-        height="29"
+        x="1"
+        y="1"
+        width="30"
+        height="30"
         rx="8"
-        fill="#F0FDFA"
-        stroke="#99F6E4"
+        fill="var(--pf-card)"
+        stroke="var(--pf-border)"
         strokeWidth="1.25"
       />
       <path
-        d="M9.5 11.5L16 8L22.5 11.5M9.5 20.5L16 24L22.5 20.5M9.5 11.5V20.5M22.5 11.5V20.5M16 8V16M16 16L22.5 20.5M16 16L9.5 20.5"
-        stroke="#0D9488"
-        strokeWidth="1.45"
-        strokeLinecap="round"
+        d="M16 6.2L24.2 10V16.2C24.2 21.1 20.7 24.8 16 26.2C11.3 24.8 7.8 21.1 7.8 16.2V10L16 6.2Z"
+        fill="var(--pf-nav-active)"
+        stroke="var(--pf-accent)"
+        strokeWidth="1.4"
         strokeLinejoin="round"
       />
-      <circle cx="16" cy="8" r="2.2" fill="#0D9488" />
-      <circle cx="9.5" cy="11.5" r="1.9" fill="#6366F1" />
-      <circle cx="22.5" cy="11.5" r="1.9" fill="#14B8A6" />
-      <circle cx="16" cy="16" r="2.2" fill="#172033" />
-      <circle cx="16" cy="24" r="2.2" fill="#0D9488" />
+      <path
+        d="M12.2 13.8L16 11.6L19.8 13.8M12.2 13.8V18.2L16 20.4M19.8 13.8V18.2L16 20.4"
+        stroke="var(--pf-secondary)"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeOpacity="0.85"
+      />
+      <circle cx="16" cy="11.6" r="1.65" fill="var(--pf-accent)" />
+      <circle cx="12.2" cy="13.8" r="1.5" fill="var(--pf-text)" />
+      <circle cx="19.8" cy="13.8" r="1.5" fill="var(--pf-text)" />
+      <circle cx="16" cy="20.4" r="1.8" fill="var(--pf-verified)" />
     </svg>
   );
 }

@@ -73,6 +73,7 @@ import {
 import { redactSensitiveData } from './redact.ts';
 import { evaluateExecutionAnomalies } from './anomaly-detector.ts';
 import { runLiveResearchDemo } from './demo-runner.ts';
+import { createInnovationRouter } from './innovation-routes.ts';
 import { ensureDemoDataSeeded } from './seed.ts';
 import { WS_SUBPROTOCOL, type WsAuthenticatedUser, type WsBroadcaster } from './realtime.ts';
 import type {
@@ -2120,7 +2121,7 @@ export function createApiRouter(broadcast: WsBroadcaster, options: ApiRouterOpti
         const idParam = String(req.params.id);
         const result = await db.transaction(async (tx) => {
           const lockedResult = await tx.execute(
-            sql`SELECT id, execution_id, workflow_id, status, is_demo, triggered_by, finalized_at FROM executions WHERE execution_id = ${idParam} FOR UPDATE`,
+            sql`SELECT id, execution_id, workflow_id, status, is_demo, owner_id, org_id, triggered_by, finalized_at FROM executions WHERE execution_id = ${idParam} FOR UPDATE`,
           );
           const execRow = lockedResult.rows[0] as
             | {
@@ -2129,6 +2130,8 @@ export function createApiRouter(broadcast: WsBroadcaster, options: ApiRouterOpti
                 workflow_id: number;
                 status: string;
                 is_demo: boolean;
+                owner_id: number | null;
+                org_id: string | null;
                 triggered_by: string;
                 finalized_at: Date | string | null;
               }
@@ -2142,11 +2145,16 @@ export function createApiRouter(broadcast: WsBroadcaster, options: ApiRouterOpti
             .select()
             .from(workflows)
             .where(eq(workflows.id, execRow.workflow_id));
-          const allowed =
-            actor.role === 'admin' ||
-            execRow.is_demo ||
-            (wfRow?.ownerId != null && wfRow.ownerId === actor.userId) ||
-            (wfRow?.ownerId == null && execRow.triggered_by === actor.label);
+          const allowed = canAccessTenantResource(
+            actor,
+            {
+              isDemo: execRow.is_demo,
+              ownerId: execRow.owner_id ?? wfRow?.ownerId ?? null,
+              orgId: execRow.org_id ?? wfRow?.orgId ?? null,
+              triggeredBy: execRow.triggered_by,
+            },
+            'write',
+          );
           if (!allowed) {
             return { kind: 'forbidden' as const };
           }
@@ -3543,6 +3551,25 @@ export function createApiRouter(broadcast: WsBroadcaster, options: ApiRouterOpti
       safeDbError(res, err, 'Failed to revoke API key.');
     }
   });
+
+  router.use(
+    createInnovationRouter({
+      optionalAuth,
+      requireAuthOrApiKey,
+      requireScope,
+      resolveActor,
+      signingRegistry,
+      broadcast: (type, payload, meta) => {
+        broadcast(type, payload, {
+          isDemo: meta?.isDemo,
+          ownerUserId: meta?.ownerId ?? null,
+          orgId: meta?.orgId ?? null,
+          executionId: meta?.executionId ?? undefined,
+        });
+      },
+      safeDbError,
+    }),
+  );
 
   return router;
 }

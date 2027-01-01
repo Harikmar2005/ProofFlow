@@ -1,22 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Activity,
-  AlertTriangle,
+  Award,
+  BarChart3,
   Bell,
   Bot,
   Code2,
+  FileBadge2,
+  FlaskConical,
   GitBranch,
+  GitCompareArrows,
+  History,
+  Home,
+  KeyRound,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
+  ScrollText,
   Search,
   Settings,
   ShieldAlert,
   ShieldCheck,
   Workflow,
-  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -31,6 +41,10 @@ import { apiFetch, auth, logOut, signInWithGoogle } from './lib/firebase.ts';
 import { formatRelativeTime } from './lib/format.ts';
 import { BrandMark } from './components/BrandMark.tsx';
 import { RunDemoModal } from './components/RunDemoModal.tsx';
+import { CommandPalette, type PaletteNavItem } from './components/ui/CommandPalette.tsx';
+import { ToastStack, type ToastItem } from './components/ui/ToastStack.tsx';
+import { ThemeSwitcher } from './components/ui/ThemeSwitcher.tsx';
+import { LandingView } from './views/LandingView.tsx';
 import { OverviewView } from './views/OverviewView.tsx';
 import { WorkflowExplorerView } from './views/WorkflowExplorerView.tsx';
 import { ExecutionInspectorView } from './views/ExecutionInspectorView.tsx';
@@ -40,29 +54,108 @@ import { IntegrityVerificationView } from './views/IntegrityVerificationView.tsx
 import { AnomalyCenterView } from './views/AnomalyCenterView.tsx';
 import { DeveloperIntegrationView } from './views/DeveloperIntegrationView.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
+import { TimeMachineView } from './views/TimeMachineView.tsx';
+import { TrustCenterView } from './views/TrustCenterView.tsx';
+import { ProofPassportView } from './views/ProofPassportView.tsx';
+import { IncidentInvestigationView } from './views/IncidentInvestigationView.tsx';
+import { WorkflowComparisonView } from './views/WorkflowComparisonView.tsx';
+import { TamperLabView } from './views/TamperLabView.tsx';
+import { IrysShowcaseView } from './views/IrysShowcaseView.tsx';
+import { PublicProofView } from './views/PublicProofView.tsx';
 
-const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'workflows', label: 'Workflow Explorer', icon: Workflow },
-  { id: 'inspector', label: 'Execution Inspector', icon: GitBranch },
-  { id: 'agents', label: 'Agent Explorer', icon: Bot },
-  { id: 'tools', label: 'Tool Activity', icon: Wrench },
-  { id: 'integrity', label: 'Integrity Verification', icon: ShieldCheck },
-  { id: 'anomalies', label: 'Anomaly Center', icon: AlertTriangle },
-  { id: 'integration', label: 'Developer Integration', icon: Code2 },
-  { id: 'settings', label: 'Settings', icon: Settings },
+interface NavEntry {
+  id: NavSection;
+  label: string;
+  icon: typeof LayoutDashboard;
+  shortcut?: string;
+}
+
+interface NavGroup {
+  label: string;
+  items: NavEntry[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Overview',
+    items: [
+      { id: 'overview', label: 'Dashboard', icon: LayoutDashboard, shortcut: 'G D' },
+      { id: 'workflows', label: 'Workflows', icon: Workflow, shortcut: 'G W' },
+      { id: 'inspector', label: 'Intelligence Graph', icon: GitBranch, shortcut: 'G G' },
+      { id: 'agents', label: 'Agents', icon: Bot },
+      { id: 'tools', label: 'Analytics', icon: BarChart3 },
+    ],
+  },
+  {
+    label: 'Verification',
+    items: [
+      { id: 'trust', label: 'Trust Center', icon: Award },
+      { id: 'passport', label: 'Proof Passports', icon: FileBadge2, shortcut: 'G P' },
+      { id: 'timemachine', label: 'Execution Time Machine', icon: History, shortcut: 'G T' },
+      { id: 'investigations', label: 'Incident Investigation', icon: ShieldAlert, shortcut: 'G I' },
+      { id: 'anomalies', label: 'Anomaly Alerts', icon: Activity },
+    ],
+  },
+  {
+    label: 'Developer Tools',
+    items: [
+      { id: 'tamperlab', label: 'Tamper Detection Lab', icon: FlaskConical, shortcut: 'G L' },
+      { id: 'compare', label: 'Workflow Comparison', icon: GitCompareArrows },
+      { id: 'irys', label: 'Irys Integration', icon: Layers },
+      { id: 'integration', label: 'API & SDK Docs', icon: Code2 },
+    ],
+  },
+  {
+    label: 'Management',
+    items: [
+      { id: 'integrity', label: 'Audit Logs', icon: ScrollText },
+      { id: 'settings', label: 'Settings & API Keys', icon: KeyRound, shortcut: 'G S' },
+    ],
+  },
 ];
 
+const ALL_NAV_ITEMS: PaletteNavItem[] = NAV_GROUPS.flatMap((group) =>
+  group.items.map((item) => ({
+    id: item.id,
+    label: item.label,
+    group: group.label,
+    shortcut: item.shortcut,
+  })),
+);
+
+type WorkspaceScope = 'all' | 'demo' | 'live';
+
 export default function App() {
-  const [activeNav, setActiveNav] = useState<NavSection>('overview');
+  const [showLanding, setShowLanding] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('proof')) return false;
+    if (params.get('app') === '1' || params.get('section')) return false;
+    return true;
+  });
+
+  const [activeNav, setActiveNav] = useState<NavSection>(() => {
+    if (typeof window === 'undefined') return 'overview';
+    const section = new URLSearchParams(window.location.search).get('section') as NavSection | null;
+    if (section && ALL_NAV_ITEMS.some((i) => i.id === section)) return section;
+    return 'overview';
+  });
+
+  const [publicProofShareId, setPublicProofShareId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('proof');
+  });
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [demoModalOpen, setDemoModalOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [workspaceScope, setWorkspaceScope] = useState<WorkspaceScope>('all');
 
   const [range, setRange] = useState<AnalyticsRange>('7d');
   const [granularity, setGranularity] = useState<AnalyticsGranularity>('daily');
   const [globalSearch, setGlobalSearch] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -74,18 +167,27 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  const showToast = useCallback((text: string) => {
-    setToast(text);
-    setTimeout(() => setToast((curr) => (curr === text ? null : curr)), 4000);
+  const showToast = useCallback((text: string, tone: ToastItem['tone'] = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const loadCoreData = useCallback(async () => {
     setError(null);
     try {
       const [ovRes, wfRes, exRes] = await Promise.all([
-        apiFetch(`/api/v1/overview?range=${encodeURIComponent(range)}&granularity=${encodeURIComponent(granularity)}`),
+        apiFetch(
+          `/api/v1/overview?range=${encodeURIComponent(range)}&granularity=${encodeURIComponent(granularity)}`,
+        ),
         apiFetch('/api/v1/workflows'),
         apiFetch('/api/v1/executions'),
       ]);
@@ -114,7 +216,7 @@ export default function App() {
   }, [range, granularity]);
 
   useEffect(() => {
-    loadCoreData();
+    void loadCoreData();
   }, [loadCoreData]);
 
   useEffect(() => {
@@ -123,6 +225,71 @@ export default function App() {
     });
     return unsub;
   }, []);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K palette, [ toggle sidebar, g+<key> navigation
+  useEffect(() => {
+    if (showLanding || publicProofShareId) return;
+    let gPending = false;
+    let gTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function handleKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+
+      if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === '[') {
+        e.preventDefault();
+        setSidebarCollapsed((c) => !c);
+        return;
+      }
+
+      if (gPending) {
+        const key = e.key.toLowerCase();
+        gPending = false;
+        if (gTimer) clearTimeout(gTimer);
+        const navMap: Record<string, NavSection> = {
+          d: 'overview',
+          w: 'workflows',
+          g: 'inspector',
+          t: 'timemachine',
+          p: 'passport',
+          i: 'investigations',
+          l: 'tamperlab',
+          s: 'settings',
+        };
+        if (navMap[key]) {
+          e.preventDefault();
+          setActiveNav(navMap[key]);
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'g') {
+        gPending = true;
+        gTimer = setTimeout(() => {
+          gPending = false;
+        }, 900);
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (gTimer) clearTimeout(gTimer);
+    };
+  }, [showLanding, publicProofShareId]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const subscribedExecRef = useRef<string | null>(null);
@@ -156,9 +323,7 @@ export default function App() {
       if (cancelled) return;
       try {
         const ticketRes = await apiFetch('/api/v1/ws-ticket', { method: 'POST' });
-        if (!ticketRes.ok) {
-          throw new Error('Ticket request failed');
-        }
+        if (!ticketRes.ok) throw new Error('Ticket request failed');
         const ticketData = (await ticketRes.json()) as {
           ticket?: string;
           subprotocol?: string;
@@ -197,11 +362,11 @@ export default function App() {
               msg.type === 'anomaly_updated' ||
               msg.type === 'workflow_created'
             ) {
-              loadCoreDataRef.current();
+              void loadCoreDataRef.current();
               if (msg.type === 'execution_failed' && msg.payload?.executionId) {
-                showToast(`Execution ${msg.payload.executionId} reported a failure or interruption.`);
+                showToast(`Execution ${msg.payload.executionId} reported a failure.`, 'error');
               } else if (msg.type === 'execution_finalized' && msg.payload?.executionId) {
-                showToast(`Execution ${msg.payload.executionId} finalized with Ed25519 signature.`);
+                showToast(`Execution ${msg.payload.executionId} finalized with Ed25519 signature.`, 'success');
               }
             }
           } catch {
@@ -222,9 +387,7 @@ export default function App() {
         };
 
         socket.onclose = scheduleReconnect;
-        socket.onerror = () => {
-          setWsConnected(false);
-        };
+        socket.onerror = () => setWsConnected(false);
       } catch {
         setWsConnected(false);
         if (!cancelled) {
@@ -246,9 +409,8 @@ export default function App() {
       wsRef.current = null;
       subscribedExecRef.current = null;
     };
-  }, [firebaseUser]);
+  }, [firebaseUser, showToast]);
 
-  // Incrementally switch execution subscriptions over the existing socket
   useEffect(() => {
     const socket = wsRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -262,6 +424,18 @@ export default function App() {
       subscribedExecRef.current = selectedExecutionId;
     }
   }, [selectedExecutionId, wsConnected]);
+
+  const scopedExecutions = useMemo(() => {
+    if (workspaceScope === 'demo') return executions.filter((e) => e.isDemo);
+    if (workspaceScope === 'live') return executions.filter((e) => !e.isDemo);
+    return executions;
+  }, [executions, workspaceScope]);
+
+  const scopedWorkflows = useMemo(() => {
+    if (workspaceScope === 'demo') return workflows.filter((w) => w.isDemo);
+    if (workspaceScope === 'live') return workflows.filter((w) => !w.isDemo);
+    return workflows;
+  }, [workflows, workspaceScope]);
 
   function handleRangeChange(nextRange: AnalyticsRange) {
     setRange(nextRange);
@@ -286,171 +460,258 @@ export default function App() {
 
   function handleDemoCompleted(executionId: string, wasTampered: boolean) {
     setSelectedExecutionId(executionId);
-    loadCoreData();
+    void loadCoreData();
     if (wasTampered) {
       setActiveNav('integrity');
-      showToast(`Demo trace ${executionId} created with simulated modification. Ready to verify.`);
+      showToast(
+        `Demo trace ${executionId} created with simulated modification. Ready to verify.`,
+        'info',
+      );
     } else {
       setActiveNav('inspector');
-      showToast(`Verified demo trace ${executionId} recorded in PostgreSQL.`);
+      showToast(`Verified demo trace ${executionId} recorded.`, 'success');
     }
   }
 
-  const activeNavMeta = NAV_ITEMS.find((i) => i.id === activeNav) ?? NAV_ITEMS[0];
+  const activeNavMeta = ALL_NAV_ITEMS.find((i) => i.id === activeNav) ?? ALL_NAV_ITEMS[0];
   const openSecurityCount = overview?.openCriticalAnomalies ?? 0;
   const userInitial = (firebaseUser?.displayName || firebaseUser?.email || 'P').charAt(0).toUpperCase();
 
-  const SidebarContent = (
-    <div className="flex h-full flex-col bg-white border-r border-[#E5EAF1]">
-      <div className="px-5 h-16 flex items-center gap-3 border-b border-[#E5EAF1] shrink-0">
-        <BrandMark className="h-7 w-7 shrink-0" />
-        <div className="min-w-0">
-          <div className="text-base font-semibold tracking-tight text-[#172033] leading-tight font-display">
-            ProofFlow
-          </div>
-          <div className="text-[11px] text-[#64748B] truncate">Verifiable AI Infrastructure</div>
-        </div>
+  if (publicProofShareId) {
+    return (
+      <PublicProofView
+        shareId={publicProofShareId}
+        onBack={() => {
+          setPublicProofShareId(null);
+          setShowLanding(false);
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('proof');
+            window.history.replaceState({}, '', url.toString());
+          }
+        }}
+      />
+    );
+  }
+
+  if (showLanding) {
+    return (
+      <LandingView
+        onLaunchDemo={(initialSection) => {
+          if (initialSection) setActiveNav(initialSection);
+          setShowLanding(false);
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.set('app', '1');
+            window.history.replaceState({}, '', url.toString());
+          }
+        }}
+      />
+    );
+  }
+
+  const SidebarContent = (isCollapsed: boolean) => (
+    <div className="flex h-full flex-col bg-pf-sidebar border-r border-pf-border">
+      {/* Brand Header */}
+      <div
+        className={`h-14 flex items-center border-b border-pf-border shrink-0 ${
+          isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setShowLanding(true)}
+          title="Back to ProofFlow landing page"
+          className="inline-flex items-center gap-2.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pf-accent rounded-md cursor-pointer"
+        >
+          <BrandMark className="h-7 w-7 shrink-0" />
+          {!isCollapsed && (
+            <span className="text-[15px] font-semibold tracking-tight text-pf-text font-display truncate">
+              ProofFlow
+            </span>
+          )}
+        </button>
+        {!isCollapsed && (
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(true)}
+            aria-label="Collapse sidebar"
+            title="Collapse sidebar ([)"
+            className="hidden lg:inline-flex p-1.5 rounded-md text-pf-muted hover:text-pf-text hover:bg-pf-surface transition-colors cursor-pointer"
+          >
+            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5" aria-label="Main navigation">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeNav === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setActiveNav(item.id);
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
-                isActive
-                  ? 'bg-teal-50 text-[#0F766E] border border-teal-100'
-                  : 'text-[#475569] border border-transparent hover:text-[#172033] hover:bg-slate-50'
-              }`}
-            >
-              <Icon
-                className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#0D9488]' : 'text-[#0D9488]/75'}`}
-                aria-hidden="true"
-              />
-              <span className="truncate">{item.label}</span>
-              {item.id === 'anomalies' && openSecurityCount > 0 && (
-                <span className="ml-auto font-mono text-[10px] font-semibold text-[#DC2626] bg-red-50 border border-red-200 rounded-md px-1.5 py-0.5 tabular-nums">
-                  {openSecurityCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      {/* Grouped Navigation */}
+      <nav
+        className="flex-1 overflow-y-auto px-3 py-3.5 space-y-5"
+        aria-label="Main navigation"
+      >
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label} className="space-y-0.5">
+            {!isCollapsed && (
+              <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-pf-muted">
+                {group.label}
+              </div>
+            )}
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeNav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={isCollapsed ? item.label : undefined}
+                  onClick={() => {
+                    setActiveNav(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    isCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-2.5 py-2'
+                  } ${
+                    isActive
+                      ? 'bg-pf-nav-active text-pf-accent-text'
+                      : 'text-pf-secondary hover:text-pf-text hover:bg-pf-surface'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${isActive ? 'text-pf-accent' : 'text-pf-muted'}`}
+                    aria-hidden="true"
+                  />
+                  {!isCollapsed && <span className="truncate flex-1 text-left">{item.label}</span>}
+                  {!isCollapsed && item.id === 'anomalies' && openSecurityCount > 0 && (
+                    <span className="font-mono text-[11px] font-semibold text-pf-failed-text tabular-nums">
+                      {openSecurityCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </nav>
 
-      <div className="px-4 py-3.5 border-t border-[#E5EAF1] text-[11px] text-[#64748B] space-y-1.5 bg-[#FAFCFF]">
-        <div className="flex items-center gap-2 text-[#475569] font-medium">
-          <Activity className={`h-3.5 w-3.5 ${wsConnected ? 'text-[#0D9488]' : 'text-[#94A3B8]'}`} />
-          <span>
-            {wsConnected
-              ? 'Live stream connected'
-              : firebaseUser
-                ? 'Stream reconnecting'
-                : 'Sign in for live stream'}
-          </span>
-        </div>
-        <p className="text-[11px] text-[#94A3B8] leading-snug">
-          Every AI Action. Every Decision. Verifiably Recorded.
-        </p>
+      {/* Bottom Footer Actions */}
+      <div className="p-3 border-t border-pf-border space-y-1">
+        {isCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(false)}
+            aria-label="Expand sidebar"
+            title="Expand sidebar ([)"
+            className="w-full flex items-center justify-center p-2 rounded-lg text-pf-muted hover:text-pf-text hover:bg-pf-surface cursor-pointer"
+          >
+            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowLanding(true)}
+              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-pf-secondary hover:text-pf-text hover:bg-pf-surface transition-colors cursor-pointer"
+            >
+              <Home className="h-4 w-4 text-pf-muted" aria-hidden="true" />
+              <span>Product Overview</span>
+            </button>
+            <div className="px-2.5 pt-1 text-[11px] text-pf-muted leading-snug">
+              Don&rsquo;t just trust AI. Verify it.
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen bg-[#F5F7FB] text-[#172033] flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-[252px] shrink-0 sticky top-0 h-screen">
-        {SidebarContent}
+    <div className="min-h-screen bg-pf-bg text-pf-text flex">
+      {/* Desktop Collapsible Sidebar */}
+      <aside
+        className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-150 ${
+          sidebarCollapsed ? 'w-[64px]' : 'w-[252px]'
+        }`}
+      >
+        {SidebarContent(sidebarCollapsed)}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-[260px] h-full relative z-10 shadow-xl">{SidebarContent}</div>
+          <div className="w-[264px] h-full relative z-10 pf-shadow-elevated">{SidebarContent(false)}</div>
           <button
             type="button"
             aria-label="Close navigation menu"
-            className="flex-1 bg-[#172033]/35 backdrop-blur-sm"
+            className="flex-1 pf-overlay backdrop-blur-[2px]"
             onClick={() => setMobileMenuOpen(false)}
           />
           <button
             type="button"
             aria-label="Close menu"
             onClick={() => setMobileMenuOpen(false)}
-            className="absolute top-4 left-[268px] p-2 rounded-lg bg-white border border-[#E5EAF1] text-[#172033] shadow-sm z-20"
+            className="absolute top-3.5 left-[272px] p-2 rounded-lg bg-pf-card border border-pf-border text-pf-text pf-shadow-elevated z-20 cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       )}
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar with Search, Notifications, User Profile Dropdown & Run Demo */}
-        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 bg-white/95 backdrop-blur border-b border-[#E5EAF1] flex items-center justify-between gap-4">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-pf-header/95 backdrop-blur border-b border-pf-border flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 rounded-lg text-[#64748B] hover:bg-slate-100 hover:text-[#172033]"
+              className="lg:hidden p-2 rounded-lg text-pf-secondary hover:bg-pf-surface hover:text-pf-text cursor-pointer"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
-            <div className="flex items-center gap-2 text-xs min-w-0">
-              <span className="text-[#64748B] whitespace-nowrap">ProofFlow</span>
-              <span className="text-[#CBD5E1]" aria-hidden="true">/</span>
-              <span className="text-[#172033] font-semibold truncate">{activeNavMeta.label}</span>
+            <div className="flex items-center gap-2 text-[13px] min-w-0">
+              <span className="text-pf-muted whitespace-nowrap hidden sm:inline">
+                {activeNavMeta.group}
+              </span>
+              <span className="text-pf-border-hover hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="text-pf-text font-semibold truncate">{activeNavMeta.label}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {/* Global Search Toggle / Input */}
-            {searchOpen ? (
-              <div className="flex items-center gap-1.5 rounded-xl bg-[#F8FAFC] border border-[#E5EAF1] focus-within:border-[#0D9488] px-2.5 py-1.5 transition-colors">
-                <Search className="h-3.5 w-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
-                <input
-                  type="search"
-                  autoFocus
-                  value={globalSearch}
-                  onChange={(e) => {
-                    setGlobalSearch(e.target.value);
-                    if (activeNav !== 'overview') setActiveNav('overview');
-                  }}
-                  placeholder="Search executions..."
-                  className="w-36 sm:w-48 bg-transparent text-xs text-[#172033] placeholder-[#94A3B8] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchOpen(false);
-                    setGlobalSearch('');
-                  }}
-                  aria-label="Clear and close search"
-                  className="text-[#94A3B8] hover:text-[#172033]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setSearchOpen(true)}
-                aria-label="Search executions"
-                className="p-2 rounded-xl text-[#64748B] bg-white border border-[#E5EAF1] hover:text-[#172033] hover:bg-slate-50 transition-colors"
-              >
-                <Search className="h-4 w-4" />
-              </button>
-            )}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Workspace Scope Selector */}
+            <select
+              aria-label="Workspace scope"
+              value={workspaceScope}
+              onChange={(e) => setWorkspaceScope(e.target.value as WorkspaceScope)}
+              className="hidden md:block pf-input px-2.5 py-1.5 text-xs font-medium text-pf-text cursor-pointer"
+            >
+              <option value="all">Workspace: All Runs</option>
+              <option value="demo">Demo Runs Only</option>
+              <option value="live">Live Runs Only</option>
+            </select>
 
-            {/* Security Notifications Popover */}
+            {/* Command Palette / Search Trigger */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette and search"
+              className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-pf-surface border border-pf-border text-xs text-pf-secondary hover:text-pf-text hover:border-pf-border-hover transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5 text-pf-muted shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Search...</span>
+              <kbd className="hidden md:inline font-mono text-[10px] text-pf-muted border border-pf-border bg-pf-card rounded px-1 py-0.5">
+                ⌘K
+              </kbd>
+            </button>
+
+            {/* Theme Switcher */}
+            <ThemeSwitcher variant="menu" />
+
+            {/* Notifications Popover */}
             <div className="relative">
               <button
                 type="button"
@@ -459,11 +720,11 @@ export default function App() {
                   setProfileOpen(false);
                 }}
                 aria-label="Security notifications"
-                className="relative p-2 rounded-xl text-[#64748B] bg-white border border-[#E5EAF1] hover:text-[#172033] hover:bg-slate-50 transition-colors"
+                className="relative p-2 rounded-lg text-pf-secondary bg-pf-card border border-pf-border hover:text-pf-text hover:bg-pf-surface hover:border-pf-border-hover transition-colors cursor-pointer"
               >
-                <Bell className="h-4 w-4" />
+                <Bell className="h-4 w-4" aria-hidden="true" />
                 {openSecurityCount > 0 && (
-                  <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full bg-[#EF4444] text-[10px] font-mono font-semibold text-white flex items-center justify-center">
+                  <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full bg-pf-failed text-[10px] font-mono font-semibold text-white flex items-center justify-center">
                     {openSecurityCount}
                   </span>
                 )}
@@ -477,23 +738,23 @@ export default function App() {
                     className="fixed inset-0 z-20 cursor-default"
                     onClick={() => setNotifOpen(false)}
                   />
-                  <div className="absolute right-0 mt-2 w-80 sm:w-96 z-30 rounded-2xl bg-white border border-[#E5EAF1] shadow-xl overflow-hidden">
-                    <div className="px-4 py-3 border-b border-[#E5EAF1] flex items-center justify-between bg-[#F8FAFC]">
-                      <span className="text-xs font-semibold text-[#172033]">Security Notifications</span>
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 z-30 rounded-xl bg-pf-card border border-pf-border pf-shadow-elevated overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-pf-border flex items-center justify-between bg-pf-surface">
+                      <span className="text-xs font-semibold text-pf-text">Notifications</span>
                       <button
                         type="button"
                         onClick={() => {
                           setNotifOpen(false);
-                          setActiveNav('anomalies');
+                          setActiveNav('investigations');
                         }}
-                        className="text-[11px] font-medium text-[#0D9488] hover:text-[#0F766E] hover:underline"
+                        className="text-[11px] font-medium text-pf-accent-text hover:underline cursor-pointer"
                       >
-                        View all
+                        Investigate all
                       </button>
                     </div>
-                    <div className="max-h-80 overflow-y-auto divide-y divide-[#E5EAF1]">
+                    <div className="max-h-80 overflow-y-auto divide-y divide-pf-border">
                       {(overview?.securityEvents ?? []).length === 0 ? (
-                        <p className="p-5 text-center text-xs text-[#64748B]">
+                        <p className="p-5 text-center text-xs text-pf-muted">
                           No recent security notifications.
                         </p>
                       ) : (
@@ -513,25 +774,26 @@ export default function App() {
                                 setActiveNav('anomalies');
                               }
                             }}
-                            className="w-full px-4 py-3 text-left hover:bg-[#F8FAFC] transition-colors flex items-start gap-2.5"
+                            className="w-full px-4 py-3 text-left hover:bg-pf-surface transition-colors flex items-start gap-2.5 cursor-pointer"
                           >
                             {ev.severity === 'verified' ? (
-                              <ShieldCheck className="h-4 w-4 text-[#16A34A] shrink-0 mt-0.5" />
+                              <ShieldCheck className="h-4 w-4 text-pf-verified shrink-0 mt-0.5" aria-hidden="true" />
                             ) : (
                               <ShieldAlert
                                 className={`h-4 w-4 shrink-0 mt-0.5 ${
-                                  ev.severity === 'critical' ? 'text-[#EF4444]' : 'text-[#F59E0B]'
+                                  ev.severity === 'critical' ? 'text-pf-failed' : 'text-pf-warning'
                                 }`}
+                                aria-hidden="true"
                               />
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="font-semibold text-[#172033] truncate">{ev.title}</span>
-                                <span className="text-[10px] font-mono text-[#94A3B8] shrink-0">
+                                <span className="font-medium text-pf-text truncate">{ev.title}</span>
+                                <span className="text-[10px] font-mono text-pf-muted shrink-0">
                                   {formatRelativeTime(ev.timestamp)}
                                 </span>
                               </div>
-                              <p className="mt-0.5 text-[11px] text-[#64748B] line-clamp-2">
+                              <p className="mt-0.5 text-[11px] text-pf-secondary line-clamp-2">
                                 {ev.description}
                               </p>
                             </div>
@@ -544,17 +806,17 @@ export default function App() {
               )}
             </div>
 
-            {/* Run Demo Primary Action */}
+            {/* Run Demo Primary CTA */}
             <button
               type="button"
               onClick={() => setDemoModalOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-xl hover:bg-[#0F766E] transition-colors whitespace-nowrap shrink-0 shadow-xs"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs pf-btn-primary whitespace-nowrap cursor-pointer"
             >
-              <Play className="h-3.5 w-3.5" />
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Run Demo</span>
             </button>
 
-            {/* User Profile Avatar & Dropdown */}
+            {/* User Profile Menu */}
             <div className="relative">
               <button
                 type="button"
@@ -563,12 +825,12 @@ export default function App() {
                   setNotifOpen(false);
                 }}
                 aria-label="User profile menu"
-                className="flex items-center gap-2 rounded-xl bg-white border border-[#E5EAF1] hover:bg-slate-50 p-1 pr-2.5 transition-colors"
+                className="flex items-center gap-2 rounded-lg bg-pf-card border border-pf-border hover:border-pf-border-hover hover:bg-pf-surface p-1 pr-2 transition-colors cursor-pointer"
               >
-                <div className="h-7 w-7 rounded-lg bg-[#0D9488] text-xs font-semibold text-white flex items-center justify-center shrink-0">
+                <div className="h-6 w-6 rounded-md bg-pf-accent text-[11px] font-semibold text-white flex items-center justify-center shrink-0">
                   {userInitial}
                 </div>
-                <span className="hidden md:inline text-xs font-medium text-[#172033] max-w-[120px] truncate">
+                <span className="hidden xl:inline text-xs font-medium text-pf-text max-w-[110px] truncate">
                   {firebaseUser ? firebaseUser.displayName || firebaseUser.email : 'Guest'}
                 </span>
               </button>
@@ -581,36 +843,47 @@ export default function App() {
                     className="fixed inset-0 z-20 cursor-default"
                     onClick={() => setProfileOpen(false)}
                   />
-                  <div className="absolute right-0 mt-2 w-56 z-30 rounded-xl bg-white border border-[#E5EAF1] py-1.5 text-xs shadow-xl">
-                    <div className="px-3.5 py-2 border-b border-[#E5EAF1]">
-                      <div className="font-semibold text-[#172033] truncate">
+                  <div className="absolute right-0 mt-2 w-56 z-30 rounded-xl bg-pf-card border border-pf-border py-1.5 text-xs pf-shadow-elevated">
+                    <div className="px-3.5 py-2 border-b border-pf-border">
+                      <div className="font-semibold text-pf-text truncate">
                         {firebaseUser ? firebaseUser.displayName || 'Developer' : 'Guest Viewer'}
                       </div>
-                      <div className="text-[11px] text-[#64748B] truncate">
-                        {firebaseUser ? firebaseUser.email : 'Sign in for API keys & settings'}
+                      <div className="text-[11px] text-pf-muted truncate">
+                        {firebaseUser ? firebaseUser.email : 'Sign in for keys & sharing'}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
                         setProfileOpen(false);
+                        setShowLanding(true);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-pf-secondary hover:text-pf-text hover:bg-pf-surface flex items-center gap-2 cursor-pointer"
+                    >
+                      <Home className="h-3.5 w-3.5 text-pf-muted" aria-hidden="true" />
+                      <span>Landing Page</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
                         setActiveNav('settings');
                       }}
-                      className="w-full px-3.5 py-2 text-left text-[#172033] hover:bg-[#F8FAFC] flex items-center gap-2"
+                      className="w-full px-3.5 py-2 text-left text-pf-secondary hover:text-pf-text hover:bg-pf-surface flex items-center gap-2 cursor-pointer"
                     >
-                      <Settings className="h-3.5 w-3.5 text-[#64748B]" />
-                      <span>Settings & API Keys</span>
+                      <Settings className="h-3.5 w-3.5 text-pf-muted" aria-hidden="true" />
+                      <span>Settings &amp; API Keys</span>
                     </button>
                     {firebaseUser ? (
                       <button
                         type="button"
                         onClick={() => {
                           setProfileOpen(false);
-                          logOut();
+                          void logOut();
                         }}
-                        className="w-full px-3.5 py-2 text-left text-[#DC2626] hover:bg-red-50 flex items-center gap-2"
+                        className="w-full px-3.5 py-2 text-left text-pf-failed-text hover:bg-pf-failed-bg flex items-center gap-2 cursor-pointer"
                       >
-                        <LogOut className="h-3.5 w-3.5" />
+                        <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Sign out</span>
                       </button>
                     ) : (
@@ -620,7 +893,7 @@ export default function App() {
                           setProfileOpen(false);
                           signInWithGoogle().catch(() => setActiveNav('settings'));
                         }}
-                        className="w-full px-3.5 py-2 text-left font-medium text-[#0D9488] hover:bg-teal-50 flex items-center gap-2"
+                        className="w-full px-3.5 py-2 text-left font-medium text-pf-accent-text hover:bg-pf-nav-active flex items-center gap-2 cursor-pointer"
                       >
                         <span>Sign in with Google</span>
                       </button>
@@ -632,26 +905,14 @@ export default function App() {
           </div>
         </header>
 
-        {/* Inline Notification Toast */}
-        {toast && (
-          <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 rounded-xl bg-teal-50 border border-teal-200 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-medium text-[#0F766E]">
-            <span>{toast}</span>
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              className="text-[#0D9488] hover:text-[#0F766E]"
-              aria-label="Dismiss notification"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1520px] w-full mx-auto">
+        <main
+          key={activeNav}
+          className="flex-1 p-4 sm:p-6 lg:p-7 max-w-[1520px] w-full mx-auto pf-page-enter"
+        >
           {activeNav === 'overview' && (
             <OverviewView
               data={overview}
-              allExecutions={executions}
+              allExecutions={scopedExecutions}
               loading={loading}
               error={error}
               range={range}
@@ -669,7 +930,7 @@ export default function App() {
 
           {activeNav === 'workflows' && (
             <WorkflowExplorerView
-              workflows={workflows}
+              workflows={scopedWorkflows}
               loading={loading}
               error={error}
               onRefresh={loadCoreData}
@@ -679,12 +940,96 @@ export default function App() {
 
           {activeNav === 'inspector' && (
             <ExecutionInspectorView
-              executions={executions}
+              executions={scopedExecutions}
               selectedExecutionId={selectedExecutionId}
               onSelectExecution={setSelectedExecutionId}
               onOpenIntegrity={handleVerifyExecution}
+              onOpenTimeMachine={(id) => {
+                setSelectedExecutionId(id);
+                setActiveNav('timemachine');
+              }}
               onOpenDemoModal={() => setDemoModalOpen(true)}
               refreshToken={refreshToken}
+            />
+          )}
+
+          {activeNav === 'timemachine' && (
+            <TimeMachineView
+              executions={scopedExecutions}
+              selectedExecutionId={selectedExecutionId}
+              onSelectExecution={setSelectedExecutionId}
+              onOpenIntegrity={handleVerifyExecution}
+              refreshToken={refreshToken}
+            />
+          )}
+
+          {activeNav === 'trust' && (
+            <TrustCenterView
+              executions={scopedExecutions}
+              selectedExecutionId={selectedExecutionId}
+              onSelectExecution={setSelectedExecutionId}
+              onOpenIntegrity={handleVerifyExecution}
+              onOpenPassport={(id) => {
+                setSelectedExecutionId(id);
+                setActiveNav('passport');
+              }}
+            />
+          )}
+
+          {activeNav === 'passport' && (
+            <ProofPassportView
+              executions={scopedExecutions}
+              selectedExecutionId={selectedExecutionId}
+              onSelectExecution={setSelectedExecutionId}
+              onOpenPublicProof={(shareId) => {
+                setPublicProofShareId(shareId);
+                if (typeof window !== 'undefined') {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set('proof', shareId);
+                  window.history.replaceState({}, '', url.toString());
+                }
+              }}
+            />
+          )}
+
+          {activeNav === 'investigations' && (
+            <IncidentInvestigationView
+              onOpenTimeMachine={(id) => {
+                setSelectedExecutionId(id);
+                setActiveNav('timemachine');
+              }}
+              onOpenIntegrity={handleVerifyExecution}
+              refreshToken={refreshToken}
+            />
+          )}
+
+          {activeNav === 'compare' && (
+            <WorkflowComparisonView
+              executions={scopedExecutions}
+              initialLeftId={selectedExecutionId}
+              onInspectExecution={handleInspectExecution}
+            />
+          )}
+
+          {activeNav === 'tamperlab' && <TamperLabView />}
+
+          {activeNav === 'irys' && (
+            <IrysShowcaseView
+              onOpenTimeMachine={(id) => {
+                setSelectedExecutionId(id);
+                setActiveNav('timemachine');
+              }}
+              onOpenTrustCenter={(id) => {
+                setSelectedExecutionId(id);
+                setActiveNav('trust');
+              }}
+              onOpenPassport={(id) => {
+                setSelectedExecutionId(id);
+                setActiveNav('passport');
+              }}
+              onOpenGraph={handleInspectExecution}
+              onOpenInvestigations={() => setActiveNav('investigations')}
+              onDataChanged={loadCoreData}
             />
           )}
 
@@ -699,7 +1044,7 @@ export default function App() {
 
           {activeNav === 'integrity' && (
             <IntegrityVerificationView
-              executions={executions}
+              executions={scopedExecutions}
               selectedExecutionId={selectedExecutionId}
               onSelectExecution={setSelectedExecutionId}
               onDataChanged={loadCoreData}
@@ -724,11 +1069,27 @@ export default function App() {
         </main>
       </div>
 
+      <CommandPalette
+        open={paletteOpen}
+        navItems={ALL_NAV_ITEMS}
+        executions={executions}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={(section) => setActiveNav(section)}
+        onSelectExecution={(id, target) => {
+          setSelectedExecutionId(id);
+          setActiveNav(target);
+        }}
+        onRunDemo={() => setDemoModalOpen(true)}
+        onOpenLanding={() => setShowLanding(true)}
+      />
+
       <RunDemoModal
         open={demoModalOpen}
         onClose={() => setDemoModalOpen(false)}
         onCompleted={handleDemoCompleted}
       />
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

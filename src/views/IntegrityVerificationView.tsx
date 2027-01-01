@@ -22,6 +22,8 @@ import type {
 import { apiFetch } from '../lib/firebase.ts';
 import { formatDateTime, formatShortHash } from '../lib/format.ts';
 import { IntegrityStatusText } from '../components/StatusIndicator.tsx';
+import { HashDisplay } from '../components/ui/HashDisplay.tsx';
+import { ErrorState } from '../components/ui/StatePanels.tsx';
 import {
   verifyProofBundleInBrowser,
   type BrowserOfflineResult,
@@ -109,7 +111,7 @@ export function IntegrityVerificationView({
     if (!activeExec) return;
     setFeedback(null);
     setSuiteReport(null);
-    loadExecutionData(activeExec.executionId);
+    void loadExecutionData(activeExec.executionId);
   }, [activeExec?.executionId]);
 
   async function handleVerify() {
@@ -268,7 +270,30 @@ export function IntegrityVerificationView({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as unknown;
-      const result = await verifyProofBundleInBrowser(parsed);
+      let trustedPublicKeys: Record<string, string> | undefined;
+      try {
+        const keyRes = await fetch('/.well-known/proofflow-keys.json');
+        if (keyRes.ok) {
+          const keyData = (await keyRes.json()) as {
+            keys?: Array<{ keyId?: string; publicKeyPem?: string }>;
+          };
+          const mapped: Record<string, string> = {};
+          for (const k of keyData.keys ?? []) {
+            if (k.keyId && k.publicKeyPem) {
+              mapped[k.keyId] = k.publicKeyPem;
+            }
+          }
+          if (Object.keys(mapped).length > 0) {
+            trustedPublicKeys = mapped;
+          }
+        }
+      } catch {
+        // Offline / unreachable registry
+      }
+      const result = await verifyProofBundleInBrowser(
+        parsed,
+        trustedPublicKeys ? { trustedPublicKeys } : undefined,
+      );
       setOfflineResult(result);
     } catch (err) {
       setOfflineResult({
@@ -282,12 +307,32 @@ export function IntegrityVerificationView({
         commitmentValid: false,
         signatureValid: false,
         keyTrusted: false,
+        keyTrustLevel: 'untrusted',
         signingKeyId: null,
         merkleRoot: null,
         issues: [err instanceof Error ? err.message : 'Failed to parse JSON proof bundle.'],
         summary: 'Unable to parse uploaded proof bundle JSON.',
       });
     }
+  }
+
+  function handleExportAuditReport() {
+    if (!report) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      executionId: report.executionId,
+      report,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `proofflow-audit-${report.executionId}-${report.checkId}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    setFeedback(`Exported audit report for ${report.executionId}.`);
   }
 
   function statusBannerStyle(status: VerificationStatus): {
@@ -298,32 +343,32 @@ export function IntegrityVerificationView({
     switch (status) {
       case 'verified':
         return {
-          container: 'bg-green-50 border-green-200',
-          heading: 'text-[#15803D]',
+          container: 'bg-pf-verified-bg border-pf-verified/35',
+          heading: 'text-pf-verified-text',
           label: 'VERIFIED',
         };
       case 'invalid':
         return {
-          container: 'bg-orange-50 border-orange-200',
-          heading: 'text-[#C2410C]',
+          container: 'bg-pf-warning-bg border-pf-warning/35',
+          heading: 'text-pf-warning-text',
           label: 'INVALID CHAIN',
         };
       case 'empty':
         return {
-          container: 'bg-slate-50 border-slate-200',
-          heading: 'text-[#475569]',
+          container: 'bg-pf-surface border-pf-border',
+          heading: 'text-pf-secondary',
           label: 'EMPTY EXECUTION',
         };
       case 'unsupported_version':
         return {
-          container: 'bg-indigo-50 border-indigo-200',
-          heading: 'text-[#4338CA]',
+          container: 'bg-pf-nav-active border-pf-accent/35',
+          heading: 'text-pf-accent-text',
           label: 'UNSUPPORTED VERSION',
         };
       default:
         return {
-          container: 'bg-red-50 border-red-200',
-          heading: 'text-[#DC2626]',
+          container: 'bg-pf-failed-bg border-pf-failed/40',
+          heading: 'text-pf-failed-text',
           label: 'TAMPERING DETECTED',
         };
     }
@@ -344,20 +389,21 @@ export function IntegrityVerificationView({
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#172033]">
-            Cryptographic Integrity Verification
+          <h1 className="text-2xl font-semibold tracking-tight text-pf-text">
+            Integrity Verification
           </h1>
-          <p className="mt-1 text-sm text-[#64748B]">
-            Recalculate canonical SHA-256 digests and validate previous-hash chain linkage across stored events
+          <p className="mt-1 text-sm text-pf-secondary">
+            Recalculate canonical SHA-256 digests, Merkle commitments, and chain linkage across
+            events
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Select execution to verify"
             value={activeExec?.executionId ?? ''}
             onChange={(e) => onSelectExecution(e.target.value)}
-            className="rounded-xl bg-white border border-[#E5EAF1] px-3 py-2 text-xs font-mono text-[#172033] focus:border-[#0D9488] focus:outline-none max-w-xs shadow-2xs"
+            className="pf-input px-3 py-2 text-xs font-mono max-w-xs"
           >
             {executions.map((ex) => (
               <option key={ex.executionId} value={ex.executionId}>
@@ -369,41 +415,45 @@ export function IntegrityVerificationView({
           <button
             type="button"
             disabled={!activeExec || verifying}
-            onClick={handleVerify}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0D9488] rounded-xl hover:bg-[#0F766E] disabled:opacity-60 transition-colors whitespace-nowrap shadow-xs"
+            onClick={() => void handleVerify()}
+            className="pf-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs disabled:opacity-60 whitespace-nowrap"
           >
             {verifying ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <ShieldCheck className="h-3.5 w-3.5" />
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>VERIFY EXECUTION</span>
+            <span>Verify Execution</span>
           </button>
         </div>
       </div>
 
-      {/* Honest Security Scope Notice */}
-      <div className="pf-card bg-teal-50/40 border-teal-100 px-4 py-3 flex items-start gap-3 text-xs text-[#475569]">
-        <Info className="h-4 w-4 text-[#0D9488] shrink-0 mt-0.5" aria-hidden="true" />
+      {/* Security Scope Notice */}
+      <div className="pf-card bg-pf-nav-active border-pf-accent/25 px-4 py-3 flex items-start gap-2.5 text-xs text-pf-secondary">
+        <Info className="h-4 w-4 text-pf-accent-text shrink-0 mt-0.5" aria-hidden="true" />
         <p className="leading-relaxed">
-          <strong className="text-[#172033] font-semibold">Verification scope:</strong> SHA-256 hash chaining detects post-recording modifications and broken links within the available event chain. Hash chaining alone does not prove external origin authenticity or prevent complete chain deletion/truncation without external anchoring or digital signatures.
+          <strong className="text-pf-text font-medium">Verification Scope:</strong> SHA-256 hash
+          chaining detects post-recording edits and broken links inside the event sequence. External
+          origin authenticity and truncation resistance require Ed25519 signatures and pinned
+          trusted keys or checkpoints.
         </p>
       </div>
 
-      {/* Cryptographic Finalization & Offline Proof Bundle */}
+      {/* Finalization & Offline Bundle Card */}
       {activeExec && (
-        <div className="pf-card px-5 py-4 flex flex-col gap-4">
+        <div className="pf-card p-5 flex flex-col gap-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#172033]">
-                <Lock className="h-4 w-4 text-[#0D9488]" />
+              <div className="flex items-center gap-2 text-xs font-semibold text-pf-text">
+                <Lock className="h-4 w-4 text-pf-accent-text" aria-hidden="true" />
                 <span>Signed Commitment &amp; Offline Proof Bundle</span>
               </div>
-              <p className="text-xs text-[#64748B]">
-                Finalize to seal the event chain with a Merkle root and Ed25519 signature, export the bundle, or verify any bundle offline in your browser.
+              <p className="text-xs text-pf-secondary">
+                Seal the event chain with a Merkle root and Ed25519 signature, export the bundle, or
+                verify any bundle directly in your browser.
               </p>
               {activeExec.finalizedAt && (
-                <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-[#475569]">
+                <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-pf-muted">
                   <span>Finalized: {formatDateTime(activeExec.finalizedAt)}</span>
                   {activeExec.signingKeyId && <span>Key: {activeExec.signingKeyId}</span>}
                   {activeExec.merkleRoot && (
@@ -417,40 +467,46 @@ export function IntegrityVerificationView({
                 <button
                   type="button"
                   disabled={finalizing}
-                  onClick={handleFinalizeExecution}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-[#172033] rounded-xl hover:bg-[#0F172A] disabled:opacity-60 transition-colors whitespace-nowrap"
+                  onClick={() => void handleFinalizeExecution()}
+                  className="pf-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-60 whitespace-nowrap"
                 >
-                  {finalizing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Lock className="h-3.5 w-3.5" />}
+                  {finalizing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
                   <span>Finalize &amp; Sign</span>
                 </button>
               )}
               <button
                 type="button"
                 disabled={downloadingBundle || !activeExec.finalizedAt}
-                onClick={handleDownloadProofBundle}
-                title={activeExec.finalizedAt ? 'Download proof bundle JSON' : 'Finalize execution first'}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#172033] bg-white border border-[#E5EAF1] rounded-xl hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+                onClick={() => void handleDownloadProofBundle()}
+                className="pf-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-45 whitespace-nowrap"
               >
-                {downloadingBundle ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                {downloadingBundle ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
                 <span>Download Proof</span>
               </button>
               <button
                 type="button"
                 disabled={runningSuite || !activeExec.finalizedAt}
-                onClick={handleRunTamperSuite}
-                title={
-                  activeExec.finalizedAt
-                    ? 'Test 8 tamper attacks against cloned copies of this proof bundle without altering the database'
-                    : 'Finalize execution first'
-                }
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#4338CA] bg-indigo-50 border border-indigo-200 rounded-xl hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+                onClick={() => void handleRunTamperSuite()}
+                className="pf-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs text-pf-accent-text disabled:opacity-45 whitespace-nowrap"
               >
-                {runningSuite ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
-                <span>Run 8-Attack Tamper Suite</span>
+                {runningSuite ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>8-Attack Suite</span>
               </button>
-              <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0F766E] bg-teal-50 border border-teal-200 rounded-xl hover:bg-teal-100 cursor-pointer transition-colors whitespace-nowrap">
-                <Upload className="h-3.5 w-3.5" />
-                <span>Verify Bundle Offline</span>
+              <label className="pf-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs text-pf-verified-text cursor-pointer whitespace-nowrap">
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Verify Offline</span>
                 <input
                   type="file"
                   accept="application/json,.json"
@@ -466,59 +522,60 @@ export function IntegrityVerificationView({
           </div>
 
           {suiteReport && (
-            <div className="rounded-xl border border-[#E5EAF1] bg-[#F8FAFC] p-4 space-y-3 text-xs">
+            <div className="rounded-lg border border-pf-border bg-pf-bg p-4 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-semibold text-[#172033]">
-                  <ShieldCheck className="h-4 w-4 text-[#0D9488]" />
+                <div className="flex items-center gap-2 font-semibold text-pf-text">
+                  <ShieldCheck className="h-4 w-4 text-pf-verified-text" aria-hidden="true" />
                   <span>Non-Destructive Proof Bundle Tamper Suite</span>
-                  <span className="font-mono font-normal text-[#64748B]">
+                  <span className="font-mono font-normal text-pf-muted">
                     ({suiteReport.executionId})
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSuiteReport(null)}
-                  className="text-[11px] text-[#64748B] hover:text-[#172033]"
+                  className="text-[11px] text-pf-secondary hover:text-pf-text"
                 >
                   Dismiss
                 </button>
               </div>
-              <p className="text-[11px] text-[#64748B]">
-                Every attack ran on an isolated in-memory clone of the signed proof bundle. The original stored execution was never modified.
-              </p>
-              <div className="overflow-x-auto rounded-lg border border-[#E5EAF1] bg-white">
+              <div className="overflow-x-auto rounded-lg border border-pf-border">
                 <table className="w-full text-left text-[11px]">
                   <thead>
-                    <tr className="border-b border-[#E5EAF1] bg-[#F8FAFC] text-[#64748B]">
+                    <tr className="border-b border-pf-border bg-pf-surface text-pf-muted">
                       <th className="py-2 px-3 font-medium">Scenario</th>
                       <th className="py-2 px-3 font-medium">Result</th>
                       <th className="py-2 px-3 font-medium">First Detection Signal</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5EAF1]">
-                    <tr className="bg-green-50/40">
-                      <td className="py-2 px-3 font-semibold text-[#172033]">Original Signed Bundle</td>
-                      <td className="py-2 px-3 font-mono font-semibold text-[#15803D]">
-                        {suiteReport.original.verified ? 'VERIFIED' : suiteReport.original.status.toUpperCase()}
+                  <tbody className="divide-y divide-pf-border">
+                    <tr className="bg-pf-verified-bg">
+                      <td className="py-2 px-3 font-semibold text-pf-text">
+                        Original Signed Bundle
                       </td>
-                      <td className="py-2 px-3 text-[#475569]">{suiteReport.original.summary}</td>
+                      <td className="py-2 px-3 font-mono font-semibold text-pf-verified-text">
+                        {suiteReport.original.verified
+                          ? 'VERIFIED'
+                          : suiteReport.original.status.toUpperCase()}
+                      </td>
+                      <td className="py-2 px-3 text-pf-secondary">{suiteReport.original.summary}</td>
                     </tr>
                     {suiteReport.attacks.map((atk) => (
                       <tr key={atk.attackId}>
                         <td className="py-2 px-3">
-                          <div className="font-medium text-[#172033]">{atk.label}</div>
-                          <div className="text-[10px] text-[#64748B]">{atk.description}</div>
+                          <div className="font-medium text-pf-text">{atk.label}</div>
+                          <div className="text-[10px] text-pf-muted">{atk.description}</div>
                         </td>
                         <td className="py-2 px-3 font-mono font-semibold whitespace-nowrap">
                           {!atk.verification.verified ? (
-                            <span className="text-[#DC2626]">
+                            <span className="text-pf-failed-text">
                               {atk.verification.status.toUpperCase()}
                             </span>
                           ) : (
-                            <span className="text-[#B45309]">BYPASSED</span>
+                            <span className="text-pf-warning-text">BYPASSED</span>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-[#475569] max-w-md">
+                        <td className="py-2 px-3 text-pf-secondary max-w-md">
                           {atk.verification.issues[0] ?? atk.verification.summary}
                         </td>
                       </tr>
@@ -529,46 +586,61 @@ export function IntegrityVerificationView({
             </div>
           )}
 
-          {offlineResult && (() => {
-            const style = statusBannerStyle(offlineResult.status);
-            return (
-              <div className={`rounded-xl border px-4 py-3 text-xs ${style.container}`}>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className={`flex items-center gap-1.5 font-bold ${style.heading}`}>
-                      <FileCheck2 className="h-4 w-4 shrink-0" />
-                      <span>OFFLINE CHECK: {style.label}</span>
-                      {offlineFileName && (
-                        <span className="font-mono font-normal text-[#64748B]">({offlineFileName})</span>
+          {offlineResult &&
+            (() => {
+              const style = statusBannerStyle(offlineResult.status);
+              return (
+                <div className={`rounded-lg border px-4 py-3 text-xs ${style.container}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className={`flex items-center gap-1.5 font-semibold ${style.heading}`}>
+                        <FileCheck2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>OFFLINE CHECK: {style.label}</span>
+                        {offlineFileName && (
+                          <span className="font-mono font-normal text-pf-secondary">
+                            ({offlineFileName})
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-pf-text">{offlineResult.summary}</p>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-pf-secondary">
+                        <span>Chain: {offlineResult.chainStatus}</span>
+                        <span>Merkle: {offlineResult.merkleValid ? 'valid' : 'invalid'}</span>
+                        <span>Proofs: {offlineResult.merkleProofsValid ? 'valid' : 'invalid'}</span>
+                        <span>
+                          Signature: {offlineResult.signatureValid ? 'valid' : 'invalid'}
+                        </span>
+                        <span
+                          className={
+                            offlineResult.keyTrustLevel === 'trusted_registry'
+                              ? 'text-pf-verified-text font-medium'
+                              : offlineResult.keyTrustLevel === 'self_embedded'
+                                ? 'text-pf-warning-text font-medium'
+                                : 'text-pf-failed-text font-medium'
+                          }
+                        >
+                          Key Trust: {offlineResult.keyTrustLevel}
+                        </span>
+                      </div>
+                      {offlineResult.issues.length > 0 && (
+                        <ul className="list-disc pl-4 text-[11px] text-pf-failed-text space-y-0.5 pt-1">
+                          {offlineResult.issues.slice(0, 5).map((issue, idx) => (
+                            <li key={idx}>{issue}</li>
+                          ))}
+                        </ul>
                       )}
                     </div>
-                    <p className="text-[#172033]">{offlineResult.summary}</p>
-                    <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-[#475569]">
-                      <span>Chain: {offlineResult.chainStatus}</span>
-                      <span>Merkle: {offlineResult.merkleValid ? 'valid' : 'invalid'}</span>
-                      <span>Proofs: {offlineResult.merkleProofsValid ? 'valid' : 'invalid'}</span>
-                      <span>Signature: {offlineResult.signatureValid ? 'valid' : 'invalid'}</span>
-                      {offlineResult.signingKeyId && <span>Key: {offlineResult.signingKeyId}</span>}
-                    </div>
-                    {offlineResult.issues.length > 0 && (
-                      <ul className="list-disc pl-4 text-[11px] text-[#DC2626] space-y-0.5 pt-1">
-                        {offlineResult.issues.slice(0, 5).map((issue, idx) => (
-                          <li key={idx}>{issue}</li>
-                        ))}
-                      </ul>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setOfflineResult(null)}
+                      className="text-[11px] text-pf-secondary hover:text-pf-text shrink-0"
+                    >
+                      Dismiss
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setOfflineResult(null)}
-                    className="text-[11px] text-[#64748B] hover:text-[#172033] shrink-0"
-                  >
-                    Dismiss
-                  </button>
                 </div>
-              </div>
-            );
-          })()}
+              );
+            })()}
         </div>
       )}
 
@@ -576,33 +648,41 @@ export function IntegrityVerificationView({
       {activeExec && (
         <div className="pf-card px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#172033]">
-              <FlaskConical className="h-4 w-4 text-[#6366F1]" />
+            <div className="flex items-center gap-2 text-xs font-semibold text-pf-text">
+              <FlaskConical className="h-4 w-4 text-pf-accent-text" aria-hidden="true" />
               <span>Interactive Tampering Demonstration</span>
             </div>
-            <p className="mt-1 text-xs text-[#64748B]">
-              Intentionally modify a recorded event payload in PostgreSQL without rehashing, then click{' '}
-              <span className="text-[#172033] font-semibold">VERIFY EXECUTION</span> to observe detection.
+            <p className="mt-1 text-xs text-pf-secondary">
+              Modify a stored event payload without rehashing, then click{' '}
+              <strong className="text-pf-text">Verify Execution</strong> to observe detection.
             </p>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={tampering}
-              onClick={() => handleSimulateTamper()}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#DC2626] bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 disabled:opacity-60 transition-colors whitespace-nowrap"
+              onClick={() => void handleSimulateTamper()}
+              className="pf-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs text-pf-failed-text border-pf-failed/35 hover:bg-pf-failed-bg disabled:opacity-60 whitespace-nowrap"
             >
-              {tampering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+              {tampering ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
               <span>Modify Event</span>
             </button>
             {hasTamperedBackup && (
               <button
                 type="button"
                 disabled={restoring}
-                onClick={handleRestoreDemo}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#172033] bg-white border border-[#E5EAF1] rounded-xl hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap"
+                onClick={() => void handleRestoreDemo()}
+                className="pf-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-60 whitespace-nowrap"
               >
-                {restoring ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                {restoring ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
                 <span>Restore Original</span>
               </button>
             )}
@@ -611,90 +691,97 @@ export function IntegrityVerificationView({
       )}
 
       {feedback && (
-        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-[#B45309] font-medium">
+        <div
+          role="status"
+          className="rounded-lg bg-pf-warning-bg border border-pf-warning/30 px-4 py-3 text-xs text-pf-warning-text"
+        >
           {feedback}
         </div>
       )}
-
-      {error && (
-        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs text-[#DC2626]">
-          {error}
-        </div>
-      )}
+      {error && <ErrorState message={error} />}
 
       {/* Verification Result Banner */}
-      {report && (() => {
-        const banner = statusBannerStyle(report.status);
-        return (
-          <div className={`rounded-2xl border px-5 py-4 ${banner.container}`}>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                {report.status === 'verified' ? (
-                  <CheckCircle2 className="h-5 w-5 text-[#16A34A] shrink-0 mt-0.5" />
-                ) : (
-                  <ShieldAlert className={`h-5 w-5 shrink-0 mt-0.5 ${banner.heading}`} />
-                )}
-                <div>
-                  <h2 className={`text-sm font-bold ${banner.heading}`}>
-                    {banner.label}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[#172033]">{report.summary}</p>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#64748B] tabular-nums">
-                    <span>Check {report.checkId}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {report.validEventsCount} / {report.totalEventsChecked} valid records
-                    </span>
-                    {report.hashVersionsSeen && report.hashVersionsSeen.length > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{report.hashVersionsSeen.join(', ')}</span>
-                      </>
-                    )}
-                  {report.firstBrokenEventId && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#DC2626] font-medium">
-                        First break: {report.firstBrokenEventId}
-                      </span>
-                    </>
+      {report &&
+        (() => {
+          const banner = statusBannerStyle(report.status);
+          return (
+            <div className={`rounded-xl border px-5 py-4 ${banner.container}`}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  {report.status === 'verified' ? (
+                    <CheckCircle2
+                      className="h-5 w-5 text-pf-verified-text shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ShieldAlert
+                      className={`h-5 w-5 shrink-0 mt-0.5 ${banner.heading}`}
+                      aria-hidden="true"
+                    />
                   )}
-                  <span aria-hidden="true">·</span>
-                  <span>{formatDateTime(report.checkedAt)}</span>
+                  <div>
+                    <h2 className={`text-sm font-semibold ${banner.heading}`}>{banner.label}</h2>
+                    <p className="mt-0.5 text-xs text-pf-text">{report.summary}</p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-mono text-pf-secondary tabular-nums">
+                      <span>Check {report.checkId}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {report.validEventsCount} / {report.totalEventsChecked} valid
+                      </span>
+                      {report.firstBrokenEventId && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-pf-failed-text">
+                            First break: {report.firstBrokenEventId}
+                          </span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span>{formatDateTime(report.checkedAt)}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleExportAuditReport}
+                    className="pf-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Export Audit</span>
+                  </button>
+                  {activeExec && (
+                    <button
+                      type="button"
+                      onClick={() => onInspectExecution(activeExec.executionId)}
+                      className="text-xs font-medium text-pf-accent-text hover:text-pf-accent whitespace-nowrap"
+                    >
+                      Inspect Graph
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
-            {activeExec && (
-              <button
-                type="button"
-                onClick={() => onInspectExecution(activeExec.executionId)}
-                className="text-xs font-semibold text-[#0D9488] hover:text-[#0F766E] hover:underline whitespace-nowrap shrink-0"
-              >
-                Inspect Graph
-              </button>
-            )}
-          </div>
-          </div>
-        );
-      })()}
+          );
+        })()}
 
-      {/* Visual SHA-256 Hash Chain */}
+      {/* Hash-Chain Inspection */}
       <div className="pf-card p-5">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h2 className="text-sm font-semibold text-[#172033]">Hash-Chain Event Inspection</h2>
-            <p className="text-xs text-[#64748B]">
+            <h2 className="text-sm font-semibold text-pf-text">Hash-Chain Event Inspection</h2>
+            <p className="text-xs text-pf-secondary">
               Event N hash = SHA-256(Canonical Event N Payload + Event N−1 Hash)
             </p>
           </div>
-          <span className="text-xs font-mono text-[#64748B] tabular-nums">
-            {events.length} chained record(s)
+          <span className="text-xs font-mono text-pf-muted tabular-nums">
+            {events.length} event(s)
           </span>
         </div>
 
         {loadingEvents ? (
           <div className="py-12 flex justify-center">
-            <Loader2 className="h-5 w-5 animate-spin text-[#0D9488]" />
+            <Loader2 className="h-5 w-5 animate-spin text-pf-accent" />
           </div>
         ) : (
           <div className="space-y-2">
@@ -704,84 +791,84 @@ export function IntegrityVerificationView({
               const isLinkBad = detail ? !detail.prevLinkValid : false;
               const isUpstreamBroken = Boolean(detail && detail.issue && !isDigestBad && !isLinkBad);
 
-              let cardStyle = 'border-[#E5EAF1] bg-[#F8FAFC]';
-              if (isDigestBad) cardStyle = 'border-red-300 bg-red-50/60';
-              else if (isLinkBad || isUpstreamBroken) cardStyle = 'border-amber-300 bg-amber-50/60';
-              else if (detail?.digestValid && detail?.prevLinkValid) cardStyle = 'border-green-200 bg-green-50/35';
+              let cardStyle = 'border-pf-border bg-pf-surface';
+              if (isDigestBad) cardStyle = 'border-pf-failed/50 bg-pf-failed-bg';
+              else if (isLinkBad || isUpstreamBroken)
+                cardStyle = 'border-pf-warning/45 bg-pf-warning-bg';
+              else if (detail?.digestValid && detail?.prevLinkValid)
+                cardStyle = 'border-pf-verified/30 bg-pf-verified-bg';
 
               return (
                 <div key={ev.eventId}>
                   <div className={`rounded-xl border p-4 ${cardStyle}`}>
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <span className="text-xs font-mono text-[#94A3B8] tabular-nums">
-                          Event {idx + 1}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-mono text-pf-muted tabular-nums">
+                          #{idx + 1}
                         </span>
-                        <span className="text-xs font-semibold text-[#172033]">{ev.label}</span>
-                        <span className="text-[11px] font-mono font-medium text-[#0D9488]">{ev.eventId}</span>
+                        <span className="text-xs font-medium text-pf-text">{ev.label}</span>
+                        <span className="text-[11px] font-mono text-pf-accent-text">{ev.eventId}</span>
                         {ev.hashVersion && (
-                          <span className="text-[11px] font-mono text-[#64748B]">· {ev.hashVersion}</span>
+                          <span className="text-[11px] font-mono text-pf-muted">
+                            · {ev.hashVersion}
+                          </span>
                         )}
                         {ev.isTamperedDemo && (
-                          <span className="text-[11px] text-[#DC2626] font-medium">
-                            · Demo edit applied
-                          </span>
+                          <span className="text-[11px] text-pf-failed-text">· Demo edit applied</span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 text-xs">
                         {detail ? (
                           detail.issue ? (
-                            <span className="text-xs font-semibold text-[#DC2626]">
-                              {isDigestBad ? 'Digest mismatch' : isLinkBad ? 'Link mismatch' : 'Downstream affected'}
+                            <span className="font-medium text-pf-failed-text">
+                              {isDigestBad
+                                ? 'Digest mismatch'
+                                : isLinkBad
+                                  ? 'Link mismatch'
+                                  : 'Downstream affected'}
                             </span>
                           ) : (
-                            <span className="text-xs font-semibold text-[#15803D]">Match verified</span>
+                            <span className="font-medium text-pf-verified-text">Verified</span>
                           )
                         ) : (
-                          <span className="text-xs text-[#94A3B8]">Pending verification</span>
+                          <span className="text-pf-muted">Pending</span>
                         )}
                         <button
                           type="button"
-                          onClick={() => handleSimulateTamper(ev.eventId)}
-                          className="text-[11px] font-medium text-[#64748B] hover:text-[#DC2626] transition-colors"
+                          onClick={() => void handleSimulateTamper(ev.eventId)}
+                          className="text-[11px] font-medium text-pf-secondary hover:text-pf-failed-text transition-colors"
                         >
                           Edit event
                         </button>
                       </div>
                     </div>
 
-                    <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-3 text-[11px] font-mono">
-                      <div>
-                        <span className="text-[#94A3B8] block mb-0.5">Previous Hash</span>
-                        <span className="text-[#64748B] break-all">{ev.prevHash}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#94A3B8] block mb-0.5">Stored Event Hash</span>
-                        <span className="text-[#172033] break-all">{ev.eventHash}</span>
-                      </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      <HashDisplay label="Previous Hash" value={ev.prevHash} />
+                      <HashDisplay
+                        label="Stored Event Hash"
+                        value={ev.eventHash}
+                        tone={isDigestBad ? 'failed' : detail?.digestValid ? 'verified' : 'default'}
+                      />
                       {detail && (
-                        <div className="lg:col-span-2">
-                          <span className="text-[#94A3B8] block mb-0.5">Recomputed SHA-256 Hash</span>
-                          <span
-                            className={`break-all font-medium ${
-                              isDigestBad ? 'text-[#DC2626]' : 'text-[#15803D]'
-                            }`}
-                          >
-                            {detail.recomputedHash}
-                          </span>
-                        </div>
+                        <HashDisplay
+                          className="lg:col-span-2"
+                          label="Recomputed SHA-256 Hash"
+                          value={detail.recomputedHash}
+                          tone={isDigestBad ? 'failed' : 'verified'}
+                        />
                       )}
                     </div>
 
                     {detail?.issue && (
-                      <p className="mt-2.5 text-xs font-medium text-[#DC2626]">{detail.issue}</p>
+                      <p className="mt-2.5 text-xs font-medium text-pf-failed-text">{detail.issue}</p>
                     )}
                   </div>
 
                   {idx < events.length - 1 && (
                     <div className="flex justify-center py-1">
-                      <ArrowDown className="h-3.5 w-3.5 text-[#CBD5E1]" aria-hidden="true" />
+                      <ArrowDown className="h-3.5 w-3.5 text-pf-border-hover" aria-hidden="true" />
                     </div>
                   )}
                 </div>
@@ -793,44 +880,46 @@ export function IntegrityVerificationView({
 
       {/* Recent Verification Reports Table */}
       <div className="pf-card overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E5EAF1]">
-          <h2 className="text-sm font-semibold text-[#172033]">Recent Verification Reports</h2>
+        <div className="px-5 py-3.5 border-b border-pf-border">
+          <h2 className="text-sm font-semibold text-pf-text">Recent Verification Reports</h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-[#E5EAF1] bg-[#F8FAFC] text-[#64748B]">
+              <tr className="border-b border-pf-border bg-pf-surface text-pf-muted">
                 <th className="py-2.5 px-5 font-medium">Check ID</th>
                 <th className="py-2.5 px-3 font-medium">Execution</th>
                 <th className="py-2.5 px-3 font-medium">Result</th>
-                <th className="py-2.5 px-3 font-medium text-right">Valid Events</th>
+                <th className="py-2.5 px-3 font-medium text-right">Valid</th>
                 <th className="py-2.5 px-3 font-medium">First Break</th>
                 <th className="py-2.5 px-3 font-medium">Checked By</th>
                 <th className="py-2.5 px-5 font-medium text-right">Timestamp</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5EAF1]">
+            <tbody className="divide-y divide-pf-border">
               {history.slice(0, 10).map((chk) => (
                 <tr
                   key={chk.checkId}
                   onClick={() => onSelectExecution(chk.executionId)}
-                  className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
+                  className="hover:bg-pf-surface transition-colors cursor-pointer"
                 >
-                  <td className="py-2.5 px-5 font-mono text-[#475569]">{chk.checkId}</td>
-                  <td className="py-2.5 px-3 font-mono font-medium text-[#0D9488]">{chk.executionId}</td>
+                  <td className="py-2.5 px-5 font-mono text-pf-secondary">{chk.checkId}</td>
+                  <td className="py-2.5 px-3 font-mono font-medium text-pf-accent-text">
+                    {chk.executionId}
+                  </td>
                   <td className="py-2.5 px-3">
                     <IntegrityStatusText status={chk.status} />
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#172033]">
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-pf-text">
                     {chk.validEventsCount} / {chk.totalEventsChecked}
                   </td>
-                  <td className="py-2.5 px-3 font-mono text-[#64748B]">
+                  <td className="py-2.5 px-3 font-mono text-pf-muted">
                     {chk.firstBrokenEventId ? formatShortHash(chk.firstBrokenEventId, 14, 4) : '—'}
                   </td>
-                  <td className="py-2.5 px-3 text-[#64748B] truncate max-w-[140px]">
+                  <td className="py-2.5 px-3 text-pf-secondary truncate max-w-[140px]">
                     {chk.checkedBy}
                   </td>
-                  <td className="py-2.5 px-5 text-right font-mono tabular-nums text-[#64748B] whitespace-nowrap">
+                  <td className="py-2.5 px-5 text-right font-mono tabular-nums text-pf-muted whitespace-nowrap">
                     {formatDateTime(chk.checkedAt)}
                   </td>
                 </tr>

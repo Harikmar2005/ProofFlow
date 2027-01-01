@@ -2,6 +2,13 @@ export type NavSection =
   | 'overview'
   | 'workflows'
   | 'inspector'
+  | 'timemachine'
+  | 'trust'
+  | 'passport'
+  | 'investigations'
+  | 'compare'
+  | 'tamperlab'
+  | 'irys'
   | 'agents'
   | 'tools'
   | 'integrity'
@@ -317,3 +324,302 @@ export interface ApiKeyDTO {
   lastUsedAt: string | null;
   createdAt: string;
 }
+
+export type TrustFactorStatus = 'passed' | 'partial' | 'failed' | 'unknown';
+
+export interface TrustScoreFactorDTO {
+  id:
+    | 'cryptographic_integrity'
+    | 'signature_verification'
+    | 'record_completeness'
+    | 'sequence_consistency'
+    | 'agent_identity';
+  label: string;
+  maxPoints: number;
+  awardedPoints: number | null; // null when evidence is unavailable / unverified
+  status: TrustFactorStatus;
+  explanation: string;
+  deductions: string[];
+}
+
+export interface TrustScoreDTO {
+  executionId: string;
+  workflowId: string;
+  overallScore: number; // 0..100 over verifiable points
+  maxVerifiablePoints: number;
+  knownPoints: number;
+  hasUnknownEvidence: boolean;
+  criticalFailure: boolean;
+  failureReasons: string[];
+  assuranceLevel: 'high' | 'moderate' | 'low' | 'unverified' | 'failed';
+  disclaimer: string;
+  computedAt: string;
+  factors: TrustScoreFactorDTO[];
+}
+
+export type IncidentCategory = 'cryptographic' | 'heuristic';
+
+export interface IncidentTimelineEntryDTO {
+  timestamp: string;
+  eventId: string | null;
+  agentName: string | null;
+  label: string;
+  detail: string;
+  kind: 'event' | 'violation' | 'anomaly' | 'check';
+}
+
+export interface IncidentRecordDTO {
+  incidentId: string;
+  category: IncidentCategory;
+  type:
+    | 'modified_record'
+    | 'missing_event'
+    | 'invalid_signature'
+    | 'broken_hash_chain'
+    | 'duplicate_event'
+    | 'unexpected_state_transition'
+    | 'agent_execution_failure'
+    | 'abnormal_execution_duration';
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  title: string;
+  workflowId: string;
+  workflowName: string;
+  executionId: string;
+  affectedAgents: string[];
+  firstInconsistency: string;
+  evidence: string[];
+  potentialImpact: string;
+  remediation: string;
+  detectedAt: string;
+  timeline: IncidentTimelineEntryDTO[];
+}
+
+export interface ProofPassportEventSummaryDTO {
+  eventId: string;
+  sequenceIndex: number;
+  parentEventId: string | null;
+  agentId?: string | null;
+  agentName: string;
+  eventType: string;
+  label: string;
+  status: string;
+  durationMs: number;
+  timestamp: string;
+  hashVersion: string;
+  prevHash: string;
+  eventHash: string;
+  sanitizedInput: Record<string, unknown>;
+  sanitizedOutput: Record<string, unknown>;
+  sanitizedMetadata: Record<string, unknown>;
+}
+
+export interface ProofPassportDTO {
+  passportSchemaVersion: 'pf-passport-v1';
+  issuedAt: string;
+  executionId: string;
+  workflowId: string;
+  workflowName: string;
+  executionStatus: ExecutionStatus;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number;
+  eventCount: number;
+  agents: Array<{
+    agentId: string | null;
+    agentName: string;
+    registered: boolean;
+  }>;
+  events: ProofPassportEventSummaryDTO[];
+  terminalEventHash: string | null;
+  merkleRoot: string | null;
+  signature: {
+    algorithm: 'Ed25519';
+    keyId: string;
+    value: string;
+    committedAt: string | null;
+    commitmentVersion: string | null;
+  } | null;
+  publicVerification: {
+    keyDiscoveryPath: string;
+    publicKeyPem: string | null;
+    publicKeyId: string | null;
+  };
+  trustedCheckpointReferences: Array<{
+    type: 'server_finalization' | 'integrity_check';
+    referenceId: string;
+    rootOrTerminalHash: string;
+    recordedAt: string;
+  }>;
+  verificationResult: {
+    status: VerificationStatus;
+    validEventsCount: number;
+    totalEventsChecked: number;
+    firstBrokenEventId: string | null;
+    summary: string;
+  };
+  trustScore: TrustScoreDTO;
+  privacyNotice: string;
+}
+
+export interface ProofPassportVerifyResultDTO {
+  internallyConsistent: boolean;
+  matchesTrustedCheckpoint: boolean;
+  keyTrustLevel: 'trusted_registry' | 'self_embedded' | 'untrusted' | 'unsigned';
+  checkpointStatus: 'matched' | 'mismatch' | 'unavailable';
+  status: 'verified' | 'tampered' | 'invalid' | 'unverified';
+  executionId: string | null;
+  passportSchemaVersion: string | null;
+  checks: Array<{
+    id: string;
+    label: string;
+    passed: boolean | null;
+    detail: string;
+  }>;
+  issues: string[];
+  summary: string;
+}
+
+export interface PublicProofSnapshotDTO {
+  shareId: string;
+  workflowSummary: {
+    workflowId: string;
+    workflowName: string;
+    title: string;
+  };
+  verificationStatus: VerificationStatus;
+  integrityStatus: IntegrityStatus;
+  proofFingerprint: string;
+  recordedAt: string;
+  agentCount: number;
+  eventCount: number;
+  assuranceScore: number;
+  assuranceLevel: TrustScoreDTO['assuranceLevel'];
+  terminalEventHash: string | null;
+  merkleRoot: string | null;
+  signed: boolean;
+  signingKeyId: string | null;
+  isRevoked: boolean;
+  createdAt: string;
+  privacyNotice: string;
+}
+
+export interface PublicProofListItemDTO {
+  shareId: string;
+  executionId: string;
+  workflowId: string;
+  title: string;
+  proofFingerprint: string;
+  isRevoked: boolean;
+  revokedAt: string | null;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
+export interface TamperLabScenarioMetaDTO {
+  scenarioId:
+    | 'modified_payload'
+    | 'deleted_event'
+    | 'reordered_events'
+    | 'duplicate_event'
+    | 'invalid_signature'
+    | 'modified_timestamp'
+    | 'recomputed_chain';
+  label: string;
+  shortDescription: string;
+  testsTrustBoundary: boolean;
+}
+
+export interface TamperLabRunResultDTO {
+  scenario: TamperLabScenarioMetaDTO;
+  executionId: string;
+  original: {
+    verified: boolean;
+    status: string;
+    summary: string;
+    eventCount: number;
+    merkleRoot: string;
+    keyTrustLevel: string;
+  };
+  tampered: {
+    verified: boolean;
+    status: string;
+    summary: string;
+    eventCount: number;
+    merkleRoot: string | null;
+    keyTrustLevel: string;
+    issues: string[];
+  };
+  firstDetectedInconsistency: string;
+  cryptographicEvidence: string[];
+  verificationLimitations: string;
+  eventChanges: Array<{
+    eventId: string;
+    field: string;
+    before: string;
+    after: string;
+  }>;
+  isolated: true;
+}
+
+export interface WorkflowComparisonDTO {
+  leftExecution: ExecutionSummary;
+  rightExecution: ExecutionSummary;
+  leftTrustScore: TrustScoreDTO;
+  rightTrustScore: TrustScoreDTO;
+  sameWorkflow: boolean;
+  durationDeltaMs: number;
+  agentSequenceMatch: boolean;
+  leftAgentSequence: string[];
+  rightAgentSequence: string[];
+  toolCallSummary: {
+    leftTools: string[];
+    rightTools: string[];
+    addedInRight: string[];
+    removedFromLeft: string[];
+  };
+  failureSummary: {
+    leftFailures: number;
+    rightFailures: number;
+  };
+  stepDiffs: Array<{
+    stepIndex: number;
+    left: {
+      eventId: string;
+      agentName: string;
+      eventType: string;
+      label: string;
+      status: string;
+      durationMs: number;
+      eventHash: string;
+    } | null;
+    right: {
+      eventId: string;
+      agentName: string;
+      eventType: string;
+      label: string;
+      status: string;
+      durationMs: number;
+      eventHash: string;
+    } | null;
+    status: 'match' | 'changed' | 'added' | 'removed';
+    changedFields: string[];
+    outputDiffKeys: string[];
+  }>;
+  disclaimer: string;
+}
+
+export interface IrysShowcaseDTO {
+  adapterVersion: string;
+  referenceRepo: string;
+  mode: 'local_adapter';
+  liveIrysNetworkConnected: false;
+  notice: string;
+  latestExecutionId: string | null;
+  workflowId: string;
+  components: Array<{
+    role: string;
+    agentName: string;
+    responsibility: string;
+  }>;
+}
+

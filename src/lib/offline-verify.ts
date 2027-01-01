@@ -21,6 +21,7 @@ export interface BrowserOfflineResult {
   commitmentValid: boolean;
   signatureValid: boolean;
   keyTrusted: boolean;
+  keyTrustLevel: 'trusted_registry' | 'self_embedded' | 'untrusted';
   signingKeyId: string | null;
   merkleRoot: string | null;
   issues: string[];
@@ -59,7 +60,15 @@ interface BundleShape {
   final_event_hash?: string;
   merkle_root?: string;
   events?: BundleEventShape[];
-  merkle_proofs?: Record<string, { proof?: MerkleProofStepShape[] }>;
+  merkle_proofs?: Record<
+    string,
+    {
+      leafIndex?: number;
+      eventCount?: number;
+      eventHash?: string;
+      proof?: MerkleProofStepShape[];
+    }
+  >;
   commitment?: {
     commitment_version?: string;
     execution_id?: string;
@@ -274,7 +283,10 @@ async function verifyMerkleProofBrowser(
  * and RFC 8785 canonicalization. Makes zero network calls and ignores any
  * bundle-supplied status claim.
  */
-export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<BrowserOfflineResult> {
+export async function verifyProofBundleInBrowser(
+  rawBundle: unknown,
+  options?: { trustedPublicKeys?: Record<string, string> },
+): Promise<BrowserOfflineResult> {
   const issues: string[] = [];
 
   if (!rawBundle || typeof rawBundle !== 'object') {
@@ -289,6 +301,7 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
       commitmentValid: false,
       signatureValid: false,
       keyTrusted: false,
+      keyTrustLevel: 'untrusted',
       signingKeyId: null,
       merkleRoot: null,
       issues: ['Proof bundle is not a valid JSON object.'],
@@ -309,6 +322,7 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
       commitmentValid: false,
       signatureValid: false,
       keyTrusted: false,
+      keyTrustLevel: 'untrusted',
       signingKeyId: b.signing_key_id ?? null,
       merkleRoot: b.merkle_root ?? null,
       issues: [`Unsupported proof_format_version: ${String(b.proof_format_version)}`],
@@ -328,6 +342,7 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
       commitmentValid: false,
       signatureValid: false,
       keyTrusted: false,
+      keyTrustLevel: 'untrusted',
       signingKeyId: b.signing_key_id ?? null,
       merkleRoot: b.merkle_root ?? null,
       issues: ['Proof bundle is missing execution_id or events array.'],
@@ -347,6 +362,7 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
       commitmentValid: false,
       signatureValid: false,
       keyTrusted: false,
+      keyTrustLevel: 'untrusted',
       signingKeyId: b.signing_key_id ?? null,
       merkleRoot: b.merkle_root ?? null,
       issues: ['Proof bundle contains zero events.'],
@@ -436,11 +452,17 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
 
     if (b.merkle_proofs && typeof b.merkle_proofs === 'object') {
       merkleProofsValid = true;
-      for (const ev of ordered) {
+      for (let i = 0; i < ordered.length; i += 1) {
+        const ev = ordered[i];
         const entry = b.merkle_proofs[ev.event_id];
-        if (!entry || !Array.isArray(entry.proof)) {
+        const metaValid =
+          entry &&
+          (entry.leafIndex === undefined || entry.leafIndex === i) &&
+          (entry.eventCount === undefined || entry.eventCount === ordered.length) &&
+          (entry.eventHash === undefined || entry.eventHash === ev.event_hash);
+        if (!entry || !Array.isArray(entry.proof) || !metaValid) {
           merkleProofsValid = false;
-          issues.push(`Missing Merkle proof for event '${ev.event_id}'.`);
+          issues.push(`Missing or mismatched Merkle proof for event '${ev.event_id}'.`);
           continue;
         }
         const ok = await verifyMerkleProofBrowser(ev.event_hash, entry.proof, recomputedRoot);
@@ -476,18 +498,38 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
   }
 
   let keyTrusted = false;
+  let keyTrustLevel: 'trusted_registry' | 'self_embedded' | 'untrusted' = 'untrusted';
   let signatureValid = false;
-  const hasKey = Boolean(b.public_key_pem || b.public_key_jwk);
-  if (!hasKey) {
-    issues.push('Bundle does not include a public signing key.');
-  } else if (!b.commitment || !b.signature) {
-    issues.push('Bundle is missing commitment or Ed25519 signature.');
-  } else {
+  const keyId = b.commitment?.key_id ?? b.signing_key_id ?? '';
+  let pemToUse: string | null = null;
+  let jwkToUse: JsonWebKey | null = null;
+
+  if (options?.trustedPublicKeys) {
+    const trustedPem = options.trustedPublicKeys[keyId];
+    if (trustedPem) {
+      pemToUse = trustedPem;
+      keyTrusted = true;
+      keyTrustLevel = 'trusted_registry';
+    } else {
+      issues.push(`Signing key_id '${keyId}' is not present in trusted public keys.`);
+    }
+  } else if (b.public_key_pem || b.public_key_jwk) {
+    pemToUse = b.public_key_pem ?? null;
+    jwkToUse = b.public_key_jwk ?? null;
     keyTrusted = true;
+    keyTrustLevel = 'self_embedded';
+    issues.push(
+      'Warning: verified against the bundle\'s self-embedded public key (not pinned in a trusted registry).',
+    );
+  } else {
+    issues.push('Bundle does not include a public signing key.');
+  }
+
+  if (keyTrusted && b.commitment && b.signature) {
     try {
-      const cryptoKey = b.public_key_pem
-        ? await crypto.subtle.importKey('spki', pemToDer(b.public_key_pem), { name: 'Ed25519' }, false, ['verify'])
-        : await crypto.subtle.importKey('jwk', b.public_key_jwk!, { name: 'Ed25519' }, false, ['verify']);
+      const cryptoKey = pemToUse
+        ? await crypto.subtle.importKey('spki', pemToDer(pemToUse), { name: 'Ed25519' }, false, ['verify'])
+        : await crypto.subtle.importKey('jwk', jwkToUse!, { name: 'Ed25519' }, false, ['verify']);
       const sigBytes = base64ToBytes(b.signature);
       const canonical = canonicalizeStrict(b.commitment);
       const msgEncoded = new TextEncoder().encode(canonical);
@@ -504,6 +546,8 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
           : 'Ed25519 verification unsupported in this browser.',
       );
     }
+  } else if (keyTrusted && (!b.commitment || !b.signature)) {
+    issues.push('Bundle is missing commitment or Ed25519 signature.');
   }
 
   const allValid =
@@ -535,11 +579,14 @@ export async function verifyProofBundleInBrowser(rawBundle: unknown): Promise<Br
     commitmentValid,
     signatureValid,
     keyTrusted,
+    keyTrustLevel,
     signingKeyId: b.signing_key_id ?? b.commitment?.key_id ?? null,
     merkleRoot: recomputedRoot ?? b.merkle_root ?? null,
     issues,
     summary: allValid
-      ? 'Offline proof bundle verified in-browser (RFC 8785 chain, Merkle proofs, commitment, and Ed25519 signature).'
+      ? keyTrustLevel === 'trusted_registry'
+        ? 'Offline proof bundle verified in-browser against a trusted public key registry.'
+        : 'Offline proof bundle internally valid (self-embedded key only — not pinned in a trusted registry).'
       : `Offline verification failed (${status}): ${issues[0] ?? 'Unknown error.'}`,
   };
 }
