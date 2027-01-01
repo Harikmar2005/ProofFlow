@@ -217,25 +217,42 @@ export function verifyProofPassport(
   }
 
   // Reconstruct StoredChainEvent records strictly from the passport
-  const reconstructed: StoredChainEvent[] = p.events.map((ev) => ({
-    eventId: ev.eventId,
-    executionRef: p.executionId!,
-    sequenceIndex: ev.sequenceIndex,
-    parentEventId: ev.parentEventId ?? null,
-    agentId: ev.agentId ?? null,
-    agentName: ev.agentName,
-    eventType: ev.eventType,
-    label: ev.label,
-    inputPayload: ev.sanitizedInput ?? {},
-    outputPayload: ev.sanitizedOutput ?? {},
-    metadata: ev.sanitizedMetadata ?? {},
-    status: ev.status,
-    durationMs: ev.durationMs ?? 0,
-    eventTimestamp: ev.timestamp,
-    hashVersion: ev.hashVersion ?? 'pf-ev-v2',
-    prevHash: ev.prevHash ?? GENESIS_PREV_HASH,
-    eventHash: ev.eventHash,
-  }));
+  const reconstructed: StoredChainEvent[] = [];
+  for (const ev of p.events) {
+    if (!ev || typeof ev !== 'object' || typeof ev.eventId !== 'string' || typeof ev.eventHash !== 'string') {
+      return {
+        internallyConsistent: false,
+        matchesTrustedCheckpoint: false,
+        keyTrustLevel: 'unsigned',
+        checkpointStatus: 'unavailable',
+        status: 'invalid',
+        executionId: p.executionId,
+        passportSchemaVersion: p.passportSchemaVersion ?? null,
+        checks,
+        issues: ['Passport contains a malformed event record (missing eventId or eventHash).'],
+        summary: 'Unable to verify Proof Passport due to malformed event entry.',
+      };
+    }
+    reconstructed.push({
+      eventId: ev.eventId,
+      executionRef: p.executionId!,
+      sequenceIndex: ev.sequenceIndex,
+      parentEventId: ev.parentEventId ?? null,
+      agentId: ev.agentId ?? null,
+      agentName: ev.agentName,
+      eventType: ev.eventType,
+      label: ev.label,
+      inputPayload: ev.sanitizedInput ?? {},
+      outputPayload: ev.sanitizedOutput ?? {},
+      metadata: ev.sanitizedMetadata ?? {},
+      status: ev.status,
+      durationMs: ev.durationMs ?? 0,
+      eventTimestamp: ev.timestamp,
+      hashVersion: ev.hashVersion ?? 'pf-ev-v2',
+      prevHash: ev.prevHash ?? GENESIS_PREV_HASH,
+      eventHash: ev.eventHash,
+    });
+  }
 
   // 1. Verify chain digests (note: if payloads were redacted at export time, re-check raw hash match honestly)
   const ordered = [...reconstructed].sort((a, b) => a.sequenceIndex - b.sequenceIndex);
@@ -270,10 +287,16 @@ export function verifyProofPassport(
   let digestsMatch = true;
   let digestIssue: string | null = null;
   for (const ev of ordered) {
-    const recomputed = computeEventHash(ev);
-    if (recomputed !== ev.eventHash) {
+    try {
+      const recomputed = computeEventHash(ev);
+      if (recomputed !== ev.eventHash) {
+        digestsMatch = false;
+        digestIssue = `Event digest mismatch at ${ev.eventId} (stored ${ev.eventHash.slice(0, 10)}…, recomputed ${recomputed.slice(0, 10)}…).`;
+        break;
+      }
+    } catch (err) {
       digestsMatch = false;
-      digestIssue = `Event digest mismatch at ${ev.eventId} (stored ${ev.eventHash.slice(0, 10)}…, recomputed ${recomputed.slice(0, 10)}…).`;
+      digestIssue = `Malformed event data at ${ev.eventId}: ${err instanceof Error ? err.message : 'cannot compute digest'}.`;
       break;
     }
   }
@@ -288,10 +311,19 @@ export function verifyProofPassport(
   if (!digestsMatch && digestIssue) issues.push(digestIssue);
 
   // 2. Merkle Root & terminal hash
-  const computedMerkle = ordered.length > 0 ? computeMerkleRoot(ordered.map((e) => e.eventHash)) : null;
+  let computedMerkle: string | null = null;
+  let merkleError: string | null = null;
+  if (ordered.length > 0) {
+    try {
+      computedMerkle = computeMerkleRoot(ordered.map((e) => e.eventHash));
+    } catch (err) {
+      merkleError = err instanceof Error ? err.message : 'Invalid event hash format for Merkle tree.';
+    }
+  }
   const computedTerminal = ordered.length > 0 ? ordered[ordered.length - 1].eventHash : null;
   const merkleOk = Boolean(
-    ordered.length === p.eventCount &&
+    !merkleError &&
+      ordered.length === p.eventCount &&
       (!p.merkleRoot || p.merkleRoot === computedMerkle) &&
       (!p.terminalEventHash || p.terminalEventHash === computedTerminal),
   );
@@ -299,11 +331,13 @@ export function verifyProofPassport(
     id: 'merkle_root',
     label: 'Merkle Root & Terminal Hash',
     passed: merkleOk,
-    detail: merkleOk
-      ? `Recomputed Merkle root matches passport (${computedMerkle?.slice(0, 14) ?? 'empty'}…).`
-      : 'Merkle root, terminal hash, or eventCount does not match event list.',
+    detail: merkleError
+      ? merkleError
+      : merkleOk
+        ? `Recomputed Merkle root matches passport (${computedMerkle?.slice(0, 14) ?? 'empty'}…).`
+        : 'Merkle root, terminal hash, or eventCount does not match event list.',
   });
-  if (!merkleOk) issues.push('Merkle root, terminal hash, or eventCount mismatch.');
+  if (!merkleOk) issues.push(merkleError ?? 'Merkle root, terminal hash, or eventCount mismatch.');
 
   // 3. Signature verification (if signed)
   let keyTrustLevel: ProofPassportVerifyResultDTO['keyTrustLevel'] = 'unsigned';

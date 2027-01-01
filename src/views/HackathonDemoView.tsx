@@ -2148,7 +2148,7 @@ export function HackathonDemoView({
                     </span>
                   </div>
                   <p className="text-xs text-pf-text/90">{passportVerifyResult.result.summary}</p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                     <div className="rounded-lg border border-pf-border bg-pf-card px-3 py-2">
                       <strong>Internal Consistency:</strong>{' '}
                       {passportVerifyResult.result.internallyConsistent ? 'Passed' : 'Failed'}
@@ -2156,6 +2156,14 @@ export function HackathonDemoView({
                     <div className="rounded-lg border border-pf-border bg-pf-card px-3 py-2">
                       <strong>Trusted Checkpoint Match:</strong>{' '}
                       {passportVerifyResult.result.matchesTrustedCheckpoint ? 'Matched' : 'Not matched'}
+                    </div>
+                    <div className="rounded-lg border border-pf-border bg-pf-card px-3 py-2">
+                      <strong>Key Trust:</strong>{' '}
+                      {passportVerifyResult.result.keyTrustLevel === 'trusted_registry'
+                        ? 'Trusted registry'
+                        : passportVerifyResult.result.keyTrustLevel === 'self_embedded'
+                          ? 'Self-embedded (ephemeral)'
+                          : passportVerifyResult.result.keyTrustLevel}
                     </div>
                   </div>
                 </div>

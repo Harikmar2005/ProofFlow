@@ -1515,12 +1515,21 @@ export function createInnovationRouter(deps: InnovationRouterDeps): Router {
       }
       const rawPassport = req.body?.passport ?? loaded.passport;
       const keyMap = buildPublicKeyMap(deps.signingRegistry);
-      if (loaded.execRow.signingKeyId && loaded.keyInfo.publicKeyPem) {
+      // Only treat keys from the configured server registry as trusted_registry;
+      // ephemeral demo keys must verify honestly as self_embedded rather than falsely claiming registry trust.
+      if (
+        loaded.keyInfo.keyTrust === 'trusted_registry' &&
+        loaded.execRow.signingKeyId &&
+        loaded.keyInfo.publicKeyPem
+      ) {
         keyMap[loaded.execRow.signingKeyId] = loaded.keyInfo.publicKeyPem;
       }
       const last = loaded.storedEvents[loaded.storedEvents.length - 1];
       const result = verifyProofPassport(rawPassport, {
-        trustedPublicKeys: Object.keys(keyMap).length > 0 ? keyMap : undefined,
+        trustedPublicKeys:
+          loaded.keyInfo.keyTrust === 'trusted_registry' && Object.keys(keyMap).length > 0
+            ? keyMap
+            : undefined,
         knownCheckpoint: {
           eventCount: loaded.storedEvents.length,
           merkleRoot:

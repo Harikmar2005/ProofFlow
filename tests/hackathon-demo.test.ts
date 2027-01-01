@@ -284,7 +284,7 @@ test('hackathon demo HTTP lifecycle: start -> state -> tamper -> verify-passport
     const afterTamperState = await afterTamperStateRes.json();
     assert.equal(afterTamperState.verification.status, 'verified');
 
-    // 5. Independent passport verification
+    // 5. Independent passport verification (original)
     const verifyRes = await fetch(`${baseUrl}/hackathon-demo/${executionId}/verify-passport`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -294,6 +294,60 @@ test('hackathon demo HTTP lifecycle: start -> state -> tamper -> verify-passport
     const verifyJson = await verifyRes.json();
     assert.equal(verifyJson.result.status, 'verified');
     assert.equal(verifyJson.result.matchesTrustedCheckpoint, true);
+    // Ephemeral demo key must never be mislabeled as trusted_registry
+    if (started.signingKeyTrust === 'ephemeral_demo_key') {
+      assert.equal(verifyJson.result.keyTrustLevel, 'self_embedded');
+    }
+
+    // 5b. Tampered passport is rejected against stored checkpoint
+    const tamperedPassport = structuredClone(started.passport);
+    tamperedPassport.events[0].sanitizedOutput = {
+      ...(tamperedPassport.events[0].sanitizedOutput ?? {}),
+      tampered: true,
+    };
+    const tamperedVerifyRes = await fetch(`${baseUrl}/hackathon-demo/${executionId}/verify-passport`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passport: tamperedPassport }),
+    });
+    assert.equal(tamperedVerifyRes.status, 200);
+    const tamperedVerifyJson = await tamperedVerifyRes.json();
+    assert.equal(tamperedVerifyJson.result.status, 'tampered');
+    assert.equal(tamperedVerifyJson.result.internallyConsistent, false);
+
+    // 5c. Malformed passport with invalid hex eventHash returns 200 invalid (never 500)
+    const badHexRes = await fetch(`${baseUrl}/hackathon-demo/${executionId}/verify-passport`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        passport: {
+          passportSchemaVersion: 'pf-passport-v1',
+          executionId,
+          eventCount: 1,
+          events: [
+            {
+              eventId: 'bad-0',
+              sequenceIndex: 0,
+              parentEventId: null,
+              agentName: 'Agent',
+              eventType: 'agent_start',
+              label: 'Bad',
+              sanitizedInput: {},
+              sanitizedOutput: {},
+              sanitizedMetadata: {},
+              status: 'success',
+              timestamp: '2026-01-01T00:00:00.000Z',
+              prevHash: '0'.repeat(64),
+              eventHash: 'NOT_VALID_HEX',
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(badHexRes.status, 200);
+    const badHexJson = await badHexRes.json();
+    assert.equal(badHexJson.result.internallyConsistent, false);
+    assert.equal(badHexJson.result.status, 'tampered');
 
     // 6. Export Markdown audit report
     const reportRes = await fetch(`${baseUrl}/hackathon-demo/${executionId}/passport/report`);
